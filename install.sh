@@ -22,12 +22,13 @@ MARK="# fidus launcher, written by install.sh"
 
 fail() { echo "fidus: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "this needs \`$1\`. $2"; }
-get() { curl --proto '=https' --tlsv1.2 -sfL -o "$2" "$1"; }
-fetch() { get "$1" "$2" || fail "could not download $1"; }
+get() { curl --proto '=https' --tlsv1.2 -sSL "$@"; }
+fetch() { get -f -o "$2" "$1" || fail "could not download $1"; }
 
 check_sum() { # FILE SHA256
     if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$1"); else sum=$(shasum -a 256 "$1"); fi
-    [ "${sum%% *}" = "$2" ] || fail "$(basename "$1") does not have the expected checksum"
+    [ "${sum%% *}" = "$2" ] ||
+        fail "$(basename "$1") does not have the expected checksum, so nothing was installed from it. Try again: the download may have been cut short"
 }
 
 platform() {
@@ -75,7 +76,14 @@ install_verus() {
 # Returns 1 if this version has no published binary.
 install_binary() {
     name=cargo-fidus-v$VERSION-$target
-    get "$REPO/releases/download/v$VERSION/SHA256SUMS" "$TMP/SHA256SUMS" || return 1
+    sums=$REPO/releases/download/v$VERSION/SHA256SUMS
+    # Only a 404 means that. With no network, building it would fail too, and say less about why.
+    status=$(get -o "$TMP/SHA256SUMS" -w '%{http_code}' "$sums") || fail "could not download $sums"
+    case $status in
+        200) ;;
+        404) return 1 ;;
+        *) fail "could not download $sums: GitHub answered $status" ;;
+    esac
     echo "Downloading fidus $VERSION"
     fetch "$REPO/releases/download/v$VERSION/$name.tar.gz" "$TMP/$name.tar.gz"
     sum=$(grep -F "  $name.tar.gz" "$TMP/SHA256SUMS") || fail "SHA256SUMS does not list $name.tar.gz"

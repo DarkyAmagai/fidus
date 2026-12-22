@@ -51,7 +51,11 @@ fidus runs on Linux and macOS, on x86_64 and ARM. It needs one exact version of 
 curl -sSfL https://raw.githubusercontent.com/DarkyAmagai/fidus/main/install.sh | sh
 ```
 
-It installs into `~/.local/share/fidus` and adds `cargo fidus`. [The script](install.sh) also removes everything it installed, with `--uninstall`.
+It installs into `~/.local/share/fidus` and adds `cargo fidus`. To remove everything except the Rust toolchain, which other projects may be using, run [the script](install.sh) with `--uninstall`:
+
+```sh
+curl -sSfL https://raw.githubusercontent.com/DarkyAmagai/fidus/main/install.sh | sh -s -- --uninstall
+```
 
 **Nix.** Not available on Intel Macs.
 
