@@ -80,9 +80,20 @@ struct Diagnostic {
 struct Span {
     file_name: String,
     line_start: usize,
+    column_start: usize,
+    line_end: usize,
+    column_end: usize,
     label: Option<String>,
     #[serde(default)]
     text: Vec<Line>,
+}
+
+impl Span {
+    fn contains(&self, other: &Span) -> bool {
+        self.file_name == other.file_name
+            && (self.line_start, self.column_start) <= (other.line_start, other.column_start)
+            && (self.line_end, self.column_end) >= (other.line_end, other.column_end)
+    }
 }
 
 #[derive(Deserialize)]
@@ -254,16 +265,40 @@ fn locate(wanted: &OsStr) -> Option<PathBuf> {
 
 fn read_failures(stderr: &str, assembled: &Assembled) -> Vec<Failure> {
     let mut failures: Vec<Failure> = Vec::new();
+    // The errors since the last expansion, with their place in `failures`.
+    let mut recent: Vec<(usize, Vec<Span>)> = Vec::new();
     for d in stderr
         .lines()
         .filter_map(|l| serde_json::from_str::<Diagnostic>(l).ok())
     {
         if d.level == "note" && d.message.starts_with("diagnostics via expansion") {
-            // It arrives separately, after the error it explains: which part holds and which does not.
-            if let Some(failure) = failures.last_mut() {
-                failure.parts = d.message.lines().skip(1).map(str::to_string).collect();
-                failure.parts.retain(|l| !l.trim().is_empty());
+            // Verus splits up one condition per function and prints it after all of its errors,
+            // without saying which one it explains. The code it points at does.
+            let mut parts: Vec<String> = d.message.lines().skip(1).map(str::to_string).collect();
+            parts.retain(|l| !l.trim().is_empty());
+            let explains = |spans: &[Span]| {
+                !d.spans.is_empty()
+                    && d.spans
+                        .iter()
+                        .all(|part| spans.iter().any(|s| s.contains(part)))
+            };
+            let mut candidates = recent.iter().filter(|(_, spans)| explains(spans));
+            let explained = match (recent.as_slice(), candidates.next(), candidates.next()) {
+                ([(only, _)], _, _) | (_, Some((only, _)), None) => Some(*only),
+                _ => None,
+            };
+            if let Some(i) = explained {
+                failures[i].parts = parts;
+            } else if !d.spans.is_empty() {
+                // On its own it is still useful; under the wrong error it would mislead.
+                failures.push(Failure {
+                    message: "one of the conditions that failed above, split up".to_string(),
+                    locations: d.spans.iter().map(|s| locate_span(s, assembled)).collect(),
+                    parts,
+                    notes: Vec::new(),
+                });
             }
+            recent.clear();
         } else if d.level == "error" && !d.message.starts_with("aborting due to") {
             let mut notes: Vec<String> = d
                 .children
@@ -274,12 +309,14 @@ fn read_failures(stderr: &str, assembled: &Assembled) -> Vec<Failure> {
             if ran_out(&d.message) {
                 notes.push(RAN_OUT_ADVICE.to_string());
             }
+            let index = failures.len();
             failures.push(Failure {
                 message: d.message,
                 locations: d.spans.iter().map(|t| locate_span(t, assembled)).collect(),
                 parts: Vec::new(),
                 notes,
             });
+            recent.push((index, d.spans));
         }
     }
     failures
@@ -302,5 +339,93 @@ fn locate_span(span: &Span, assembled: &Assembled) -> Location {
         at,
         code: code.join("\n"),
         note: span.label.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Verus prints, cut down to what is read: (level, message, [line, from, to]).
+    fn failures(diagnostics: &[(&str, &str, &[[usize; 3]])]) -> Vec<(String, String)> {
+        let stderr: Vec<String> = diagnostics
+            .iter()
+            .map(|(level, message, spans)| {
+                let spans: Vec<_> = spans
+                    .iter()
+                    .map(|[line, from, to]| {
+                        serde_json::json!({
+                            "file_name": "contract.rs", "label": null,
+                            "line_start": line, "column_start": from,
+                            "line_end": line, "column_end": to,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({"level": level, "message": message, "spans": spans}).to_string()
+            })
+            .collect();
+        let assembled = Assembled {
+            text: String::new(),
+            body: 0..0,
+            helpers: 0..0,
+            pieces: Vec::new(),
+        };
+        read_failures(&stderr.join("\n"), &assembled)
+            .into_iter()
+            .map(|f| (f.message, f.parts.join("|")))
+            .collect()
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        let owned = |(a, b): &(&str, &str)| (a.to_string(), b.to_string());
+        expected.iter().map(owned).collect()
+    }
+
+    #[test]
+    fn the_split_condition_goes_with_the_error_it_explains() {
+        let split = "diagnostics via expansion\n\nr is None ==>\n    big ✘\n";
+        assert_eq!(
+            failures(&[
+                ("error", "first exit", &[[32, 1, 10], [15, 9, 40]]),
+                ("error", "second exit", &[[28, 17, 28], [16, 9, 42]]),
+                ("error", "invariant", &[[23, 9, 39]]),
+                ("note", split, &[[16, 9, 42]]),
+                ("error", "another function", &[[40, 1, 5]]),
+            ]),
+            pairs(&[
+                ("first exit", ""),
+                ("second exit", "r is None ==>|    big ✘"),
+                ("invariant", ""),
+                ("another function", ""),
+            ])
+        );
+        // It points inside a definition, but there is only one error it can be about.
+        assert_eq!(
+            failures(&[
+                ("error", "alone", &[[12, 1, 9]]),
+                ("note", split, &[[3, 1, 5]])
+            ]),
+            pairs(&[("alone", "r is None ==>|    big ✘")])
+        );
+    }
+
+    #[test]
+    fn a_split_condition_that_could_be_of_two_errors_goes_under_neither() {
+        let split = "diagnostics via expansion\n\nr > 3 ✔\nr < 9 ✘\n";
+        assert_eq!(
+            failures(&[
+                ("error", "one exit", &[[7, 16, 25], [4, 13, 27]]),
+                ("error", "other exit", &[[6, 12, 20], [4, 13, 27]]),
+                ("note", split, &[[4, 22, 27]]),
+            ]),
+            pairs(&[
+                ("one exit", ""),
+                ("other exit", ""),
+                (
+                    "one of the conditions that failed above, split up",
+                    "r > 3 ✔|r < 9 ✘"
+                ),
+            ])
+        );
     }
 }
