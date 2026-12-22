@@ -1,0 +1,13 @@
+[package]
+name = "fidus-ejemplos"
+description = "Código de una IA que solo entró después de quedar demostrado"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+# La misma versión que trae la publicación de Verus fijada en fidus.toml.
+vstd = "=0.0.0-2026-12-20-0236"

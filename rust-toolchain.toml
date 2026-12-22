@@ -1,0 +1,4 @@
+[toolchain]
+channel = "1.100.1" # la que pide la versión de Verus fijada en ejemplos/fidus.toml
+components = ["clippy", "rustfmt"]
+profile = "minimal"

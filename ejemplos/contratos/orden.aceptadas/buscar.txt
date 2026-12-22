@@ -1,0 +1,22 @@
+=== cuerpo
+    let mut desde: usize = 0;
+    let mut hasta: usize = v.len();
+    while desde < hasta
+        invariant
+            ordenado(v@),
+            desde <= hasta <= v@.len(),
+            forall|i: int| 0 <= i < desde ==> v@[i] < x,
+            forall|i: int| hasta <= i < v@.len() ==> v@[i] > x,
+        decreases hasta - desde,
+    {
+        let medio = desde + (hasta - desde) / 2;
+        let aqui = v[medio];
+        if aqui == x {
+            return Some(medio);
+        } else if aqui < x {
+            desde = medio + 1;
+        } else {
+            hasta = medio;
+        }
+    }
+    None

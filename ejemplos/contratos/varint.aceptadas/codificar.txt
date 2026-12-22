@@ -1,0 +1,19 @@
+=== cuerpo
+    let mut r: Vec<u8> = Vec::new();
+    let mut resto = n;
+    while resto >= 128
+        invariant
+            r@ + leb128(resto as nat) == leb128(n as nat),
+        decreases resto,
+    {
+        let byte = (resto % 128 + 128) as u8;
+        let ghost antes = r@;
+        r.push(byte);
+        proof {
+            assert(leb128(resto as nat) == seq![byte] + leb128((resto / 128) as nat));
+            assert(r@ + leb128((resto / 128) as nat) =~= antes + leb128(resto as nat));
+        }
+        resto = resto / 128;
+    }
+    r.push(resto as u8);
+    r
