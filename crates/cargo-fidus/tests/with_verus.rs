@@ -730,3 +730,35 @@ fn a_contract_with_windows_line_endings_works() {
         assert_eq!(output.status.code(), Some(0), "{output:?}");
     }
 }
+
+#[test]
+fn generate_changes_nothing_unless_every_contract_passes() {
+    let folder = project();
+    let path = |n: &str| folder.path().join(n);
+    let config = std::fs::read_to_string(path("fidus.toml")).unwrap();
+    let second = "[[contract]]\npath = \"other.rs\"\noutput = \"other-final.rs\"\n";
+    std::fs::write(path("fidus.toml"), config + second).unwrap();
+    std::fs::write(path("other.rs"), SEVEN).unwrap();
+    for name in ["seven", "other"] {
+        std::fs::create_dir_all(path(&format!("{name}.accepted"))).unwrap();
+        std::fs::write(path(&format!("{name}.accepted/seven.txt")), "=== body\n7\n").unwrap();
+    }
+    let run = |a: &[&str]| fidus(folder.path(), a);
+    assert!(run(&["seal", "other"]).status.success());
+    assert!(run(&["generate"]).status.success());
+    let before = std::fs::read_to_string(path("final.rs")).unwrap();
+
+    // The first one still passes, with something new to write. The second one does not.
+    std::fs::write(path("seven.accepted/seven.txt"), "=== body\n3 + 4\n").unwrap();
+    std::fs::write(path("other.accepted/seven.txt"), "=== body\n8\n").unwrap();
+    let output = run(&["generate"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(text(&output).contains("no file was changed"), "{output:?}");
+    assert_eq!(std::fs::read_to_string(path("final.rs")).unwrap(), before);
+
+    std::fs::write(path("other.accepted/seven.txt"), "=== body\n7\n").unwrap();
+    assert!(run(&["generate"]).status.success());
+    let after = std::fs::read_to_string(path("final.rs")).unwrap();
+    assert!(after.contains("3 + 4"));
+    assert!(run(&["gate"]).status.success());
+}

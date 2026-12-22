@@ -255,13 +255,20 @@ fn run(cli: &Cli) -> Result<bool> {
             Ok(true)
         }
         Action::Check { work } => check(&config, work),
-        Action::Generate { work } => finish(&config, work, |project, assembled| {
-            std::fs::write(&project.output, &assembled.text)
-                .with_context(|| format!("could not write {}", project.output.display()))
-        }),
-        Action::Gate { work } => finish(&config, work, |project, assembled| {
-            project.compare(assembled)
-        }),
+        Action::Generate { work } => {
+            // Nothing is written until every contract passes, so what gets compiled is never half
+            // of one version and half of another.
+            let proved = finish(&config, work, |_, _| Ok(())).context("no file was changed")?;
+            for (project, assembled) in proved {
+                std::fs::write(&project.output, &assembled.text)
+                    .with_context(|| format!("could not write {}", project.output.display()))?;
+            }
+            Ok(true)
+        }
+        Action::Gate { work } => {
+            finish(&config, work, Project::compare)?;
+            Ok(true)
+        }
     }
 }
 
@@ -349,12 +356,13 @@ fn selected<'a>(
 }
 
 /// Proves each final file and the variants that were not chosen from scratch. Never uses the cache.
-fn finish(
-    config: &Config,
+fn finish<'a>(
+    config: &'a Config,
     work: &Work,
     finish_one: impl Fn(&Project, &contract::Assembled) -> Result<()>,
-) -> Result<bool> {
+) -> Result<Vec<(&'a Project, contract::Assembled)>> {
     let verus = open_verus(config, &work.timeout)?;
+    let mut proved = Vec::new();
     for project in &config.projects {
         project.contract.require_seal()?;
         let accepted = project.accepted()?;
@@ -382,9 +390,10 @@ fn finish(
             project.output.display(),
             others.len()
         );
+        proved.push((project, assembled));
     }
     println!("Verus {}, no axioms added", verus.version);
-    Ok(true)
+    Ok(proved)
 }
 
 fn examine(config: &Config, piece: Option<&str>, mutants: usize, work: &Work) -> Result<bool> {
