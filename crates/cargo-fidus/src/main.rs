@@ -421,6 +421,9 @@ fn print_defect(defect: &Defect) -> Result<()> {
             "  ✘ the contract has an error:\n{}",
             serde_json::to_string_pretty(errors)?
         ),
+        Defect::TimedOut => {
+            println!("  ✘ Verus did not finish reading the contract in time: raise `--timeout`")
+        }
     }
     Ok(())
 }
@@ -433,7 +436,10 @@ fn print_exam(project: &Project, exam: &Exam) -> Result<()> {
     for lazy_body in &exam.lazy {
         println!("  ! a function that only returns `{lazy_body}` already meets the contract");
     }
-    if exam.lazy.is_empty() {
+    for undecided in &exam.undecided {
+        println!("  ? could not decide whether only returning `{undecided}` meets it");
+    }
+    if exam.lazy.is_empty() && exam.undecided.is_empty() {
         println!("  ✔ no filler answer meets it");
     }
     if let Some(m) = &exam.mutants {

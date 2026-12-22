@@ -295,6 +295,75 @@ fn a_useless_contract_is_not_sealed() {
     }
 }
 
+/// `--timeout 0` never lets Verus finish. That is not an answer, so nothing may be claimed from it.
+#[test]
+fn running_out_of_time_approves_nothing() {
+    let folder = unsealed(&SEVEN.replace("r == 7", "r == sevn"), "");
+    let output = fidus(folder.path(), &["seal", "seven", "--timeout", "0"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(text(&output).contains("--timeout"), "{}", text(&output));
+    assert!(!folder.path().join("seven.seal").exists());
+
+    let output = fidus(folder.path(), &["examine", "seven", "--timeout", "0"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(!text(&output).contains("✔"), "{}", text(&output));
+}
+
+/// Z3 stops after a fixed amount of effort, long before the time limit.
+#[test]
+fn running_out_of_effort_says_what_to_do_and_is_not_a_rejected_bug() {
+    let contract = SEVEN
+        .replace(
+            "//@piece seven\n",
+            "pub open spec fn hard(f: spec_fn(int) -> int) -> bool {
+    forall|x: int, y: int| #![trigger f(x), f(y)]
+        f(x + y) == f(x) + f(y) && f(x - y) == f(x) - f(y)
+            && f(f(x) * f(y)) == f(x) * f(y) * f(1)
+}
+//@piece seven\n",
+        )
+        .replace(
+            "pub fn seven() -> (r: u64)\n    ensures r == 7,",
+            "#[verifier::rlimit(1)]
+pub fn seven(n: u64, Ghost(f): Ghost<spec_fn(int) -> int>) -> (r: u64)
+    ensures r == n || (hard(f) ==> f(r as int) * f(n as int) != 77),",
+        );
+    let folder = unsealed(&contract, "");
+    let path = folder.path().join("seven.accepted");
+    std::fs::create_dir_all(&path).unwrap();
+    let run = |a: &[&str]| fidus(folder.path(), a);
+    assert!(run(&["seal", "seven"]).status.success());
+
+    std::fs::write(
+        folder.path().join("p.txt"),
+        "=== body\nif n < 5 { 5 } else { n }\n",
+    )
+    .unwrap();
+    let output = run(&["verify", "seven", "p.txt"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["verdict"], "rejected", "{json}");
+    let error = &json["errors"][0];
+    assert!(
+        error["message"].as_str().unwrap().contains("rlimit"),
+        "{json}"
+    );
+    let note = error["notes"][0].as_str().unwrap_or("");
+    assert!(note.contains("does not mean it is false"), "{json}");
+
+    // This one is right, but none of the bugs planted in it can be decided.
+    std::fs::write(
+        path.join("seven.txt"),
+        "=== body\nif n == 5 { 5 } else { n }\n",
+    )
+    .unwrap();
+    let output = text(&run(&["examine", "seven"]));
+    assert!(
+        output.contains(" 0 planted bugs rejected, 0 accepted"),
+        "{output}"
+    );
+    assert!(!output.contains(" 0 not counted"), "{output}");
+}
+
 #[test]
 fn examine_warns_when_the_contract_asks_for_little() {
     let lazy_body = SEVEN

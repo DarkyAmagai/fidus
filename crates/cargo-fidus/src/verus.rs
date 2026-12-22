@@ -32,6 +32,20 @@ pub enum Verdict {
     TimedOut { seconds: u64 },
 }
 
+impl Verdict {
+    /// Verus ran out of time or of effort: it says nothing about the code, for or against.
+    pub fn undecided(&self) -> bool {
+        match self {
+            Self::TimedOut { .. } => true,
+            Self::Rejected {
+                compiles: true,
+                errors,
+            } => errors.iter().all(|e| ran_out(&e.message)),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Failure {
     pub message: String,
@@ -75,6 +89,17 @@ struct Span {
 struct Line {
     text: String,
 }
+
+/// Z3 stops after a fixed amount of effort, which has nothing to do with the time limit.
+fn ran_out(message: &str) -> bool {
+    message.contains("resource limit (rlimit) exceeded")
+}
+
+/// What Verus suggests, `--profile`, is of no use to whoever writes the proposal.
+const RAN_OUT_ADVICE: &str = "the prover gave up before deciding; this does not mean it is false. \
+    Split the proof into smaller `pub proof fn` helpers and `assert` the steps in between. Only if \
+    that is not enough, raise the limit, which is 10: `#[verifier::rlimit(20)]` on a helper, or \
+    `#![verifier::rlimit(20)]` as the first line of the body";
 
 /// The Verus in use and how long to wait for it.
 pub struct Verus {
@@ -240,16 +265,20 @@ fn read_failures(stderr: &str, assembled: &Assembled) -> Vec<Failure> {
                 failure.parts.retain(|l| !l.trim().is_empty());
             }
         } else if d.level == "error" && !d.message.starts_with("aborting due to") {
+            let mut notes: Vec<String> = d
+                .children
+                .into_iter()
+                .map(|h| h.message)
+                .filter(|m| !m.is_empty())
+                .collect();
+            if ran_out(&d.message) {
+                notes.push(RAN_OUT_ADVICE.to_string());
+            }
             failures.push(Failure {
                 message: d.message,
                 locations: d.spans.iter().map(|t| locate_span(t, assembled)).collect(),
                 parts: Vec::new(),
-                notes: d
-                    .children
-                    .into_iter()
-                    .map(|h| h.message)
-                    .filter(|m| !m.is_empty())
-                    .collect(),
+                notes,
             });
         }
     }

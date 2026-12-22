@@ -18,6 +18,8 @@ pub struct Exam {
     pub defect: Option<Defect>,
     /// Bodies that do nothing and still satisfy it.
     pub lazy: Vec<String>,
+    /// Bodies that do nothing and that Verus could not decide about.
+    pub undecided: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutants: Option<Mutants>,
 }
@@ -30,12 +32,14 @@ pub enum Defect {
     DoesNotCompile(Vec<Failure>),
     /// No input satisfies the `requires`, so any code at all would be proved.
     Contradictory,
+    /// Verus did not finish in time, so it could be either of the above.
+    TimedOut,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct Mutants {
     pub rejected: usize,
-    /// Not valid Rust, or not decided in time: they count neither for nor against.
+    /// Not valid Rust, or not decided: they count neither for nor against.
     pub uncounted: usize,
     pub survivors: Vec<String>,
 }
@@ -73,13 +77,15 @@ impl Bench<'_> {
             lazy.push(p.clone());
             lazy.push(format!("*{p}"));
         }
-        let passing = spread(&lazy, self.jobs, |f| self.passes(piece, sel, f))?;
-        exam.lazy = lazy
-            .into_iter()
-            .zip(passing)
-            .filter(|(_, passes)| *passes)
-            .map(|(f, _)| if f.is_empty() { "(nothing)".into() } else { f })
-            .collect();
+        let verdicts = spread(&lazy, self.jobs, |f| self.attempt_body(piece, sel, f))?;
+        for (f, verdict) in lazy.into_iter().zip(verdicts) {
+            let f = if f.is_empty() { "(nothing)".into() } else { f };
+            if matches!(verdict, Verdict::Proved { .. }) {
+                exam.lazy.push(f);
+            } else if verdict.undecided() {
+                exam.undecided.push(f);
+            }
+        }
         if let Some(proposal) = sel.get(piece.name.as_str())
             && max_mutants > 0
         {
@@ -98,16 +104,10 @@ impl Bench<'_> {
                     compiles: false,
                     errors,
                 } => Some(Defect::DoesNotCompile(errors)),
+                Verdict::TimedOut { .. } => Some(Defect::TimedOut),
                 _ => None,
             },
         )
-    }
-
-    fn passes(&self, piece: &Piece, sel: &Selection, body: &str) -> Result<bool> {
-        Ok(matches!(
-            self.attempt_body(piece, sel, body)?,
-            Verdict::Proved { .. }
-        ))
     }
 
     fn attempt_body(&self, piece: &Piece, sel: &Selection, body: &str) -> Result<Verdict> {
@@ -140,6 +140,7 @@ impl Bench<'_> {
                 Verdict::Proved { .. } => {
                     tally.survivors.push(format!("{}: {}", m.at, m.edit));
                 }
+                v if v.undecided() => tally.uncounted += 1,
                 Verdict::Rejected { compiles: true, .. } => tally.rejected += 1,
                 _ => tally.uncounted += 1,
             }
