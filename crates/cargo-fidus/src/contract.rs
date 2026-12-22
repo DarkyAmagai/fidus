@@ -125,9 +125,16 @@ impl Contract {
     }
 
     pub fn parse(path: &Path, text: &str) -> Result<Self> {
-        let (rest, epilogue) = text
-            .split_once("\n//@end\n")
-            .context("missing the `//@end` line before the closing brace")?;
+        // For Rust both line endings are the same. The fingerprint is still that of the file as it is.
+        let unix = text.replace("\r\n", "\n");
+        let mut start = 0;
+        let end = unix.split_inclusive('\n').find_map(|line| {
+            let from = start;
+            start += line.len();
+            (line.trim_end() == "//@end" && from > 0).then(|| (from - 1, start))
+        });
+        let (end, after) = end.context("missing the `//@end` line before the closing brace")?;
+        let (rest, epilogue) = (&unix[..end], &unix[after..]);
         let mut chunks = rest.split("\n//@piece ");
         let preamble = chunks.next().unwrap_or_default().to_string() + "\n";
         ensure!(
@@ -312,9 +319,34 @@ mod tests {
     }
 
     #[test]
+    fn line_endings_and_spaces_after_a_mark_do_not_matter() {
+        let p = Proposal {
+            helpers: "fn h() {}".into(),
+            body: "one".into(),
+        };
+        let assembled = |text: &str| {
+            let c = Contract::parse(Path::new("x.rs"), text).unwrap();
+            (c.assemble(|_| Some(&p), "b").text, c.fingerprint)
+        };
+        let (expected, seal) = assembled(TEXT);
+        for same in [
+            TEXT.replace('\n', "\r\n"),
+            TEXT.replace("//@end\n", "//@end \t\n"),
+            TEXT.replace("//@piece b\n", "//@piece b \n"),
+            TEXT.replace("//@body\n", "//@body \n"),
+        ] {
+            let (text, other_seal) = assembled(&same);
+            assert_eq!(text, expected, "{same:?}");
+            // It is another file, so the person has to look at it again.
+            assert_ne!(other_seal, seal);
+        }
+    }
+
+    #[test]
     fn rejects_malformed_contracts() {
         for malo in [
             TEXT.replace("//@end", ""),
+            TEXT.replace("//@end", "//@ending"),
             TEXT.replace("//@piece b", "//@piece a"),
             TEXT.replacen("    //@body\n", "", 1),
             TEXT.replacen("    //@body\n", "    //@body\n    //@body\n", 1),

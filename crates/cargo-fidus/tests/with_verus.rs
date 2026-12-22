@@ -715,3 +715,18 @@ pub fn thirteen() -> (r: u64)
     let sent = std::fs::read_to_string(folder.path().join("prompt")).unwrap();
     assert_eq!(sent, short);
 }
+
+#[test]
+fn a_contract_with_windows_line_endings_works() {
+    let folder = unsealed(&SEVEN.replace('\n', "\r\n"), "");
+    std::fs::write(folder.path().join("p.txt"), "=== body\r\n7\r\n").unwrap();
+    for action in [
+        &["seal", "seven"][..],
+        &["verify", "seven", "p.txt", "--accept"],
+        &["generate"],
+        &["gate"],
+    ] {
+        let output = fidus(folder.path(), action);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+}
