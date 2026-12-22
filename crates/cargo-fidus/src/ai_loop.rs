@@ -14,6 +14,7 @@ use crate::contract::{Contract, Piece};
 use crate::process;
 use crate::project::{Project, Selection};
 use crate::proposal::{Answer, Proposal};
+use crate::prune::Shown;
 use crate::verus::{Verdict, Verus};
 
 const GUIDE: &str = include_str!("../guide.md");
@@ -125,13 +126,14 @@ pub fn run(
     let contract = &project.contract;
     let mut log = open(options.log)?;
     let mut history: Vec<Attempt> = Vec::new();
+    let task = prompt(contract, piece, sel, options.note, false);
 
     for attempt in 1..=options.max_attempts {
         let gave_up = |reason: String| Outcome::GaveUp {
             attempts: attempt,
             reason,
         };
-        let prompt = write_prompt(contract, piece, sel, options.note, &history);
+        let prompt = task.clone() + &follow_up(&history);
         let mut command = Command::new("sh");
         command
             .args(["-c", options.ai])
@@ -225,26 +227,42 @@ pub fn run(
     })
 }
 
-/// What the AI receives: the guide, the contract and, after a first attempt, what failed.
-pub fn prompt(contract: &Contract, piece: &Piece, sel: &Selection, note: Option<&str>) -> String {
-    write_prompt(contract, piece, sel, note, &[])
-}
-
-fn write_prompt(
+/// What the AI receives first: the guide and the contract. Unless it is `full`, only the part of the
+/// contract that the piece reaches.
+pub fn prompt(
     contract: &Contract,
     piece: &Piece,
     sel: &Selection,
     note: Option<&str>,
-    history: &[Attempt],
+    full: bool,
 ) -> String {
+    let earlier: Vec<&Piece> = contract
+        .pieces
+        .iter()
+        .take_while(|p| p.name != piece.name)
+        .filter(|p| sel.contains_key(p.name.as_str()))
+        .collect();
+    let shown = if full {
+        Shown::all(contract, earlier)
+    } else {
+        Shown::reached(contract, piece, note, earlier)
+    };
     let mut text = GUIDE.to_string();
     text += "\n## Contract (you cannot change it)\n\n```rust\n";
-    text += &contract.preamble;
-    for other in contract.pieces.iter().take_while(|p| p.name != piece.name) {
-        if sel.contains_key(other.name.as_str()) {
-            text += "\n// Already proved, you may call it:\n";
-            text += &contract.statement(other);
-        }
+    text += &shown.preamble;
+    if !shown.hidden.is_empty() {
+        let hidden = shown.hidden.join("`, `");
+        text += &format!("\n// Left out, because your piece does not use it: `{hidden}`.\n");
+    }
+    for other in shown.whole {
+        text += "\n// Already proved, you may call it:\n";
+        text += &contract.statement(other);
+    }
+    if !shown.signature.is_empty() {
+        text += "\n// Already proved too, but about other things:\n";
+    }
+    for other in shown.signature {
+        text += &format!("// {}\n", other.signature());
     }
     text += &format!("```\n\n## Your piece: `{}`\n\n```rust\n", piece.name);
     text += &contract.statement(piece);
@@ -252,6 +270,12 @@ fn write_prompt(
     if let Some(note) = note {
         text += &format!("\n## Also\n\n{note}\n");
     }
+    text
+}
+
+/// After an attempt: what it was, why it failed and how to fix it.
+fn follow_up(history: &[Attempt]) -> String {
+    let mut text = String::new();
     let Some(last) = history.last() else {
         return text;
     };

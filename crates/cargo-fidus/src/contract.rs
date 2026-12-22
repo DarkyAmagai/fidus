@@ -50,6 +50,42 @@ pub fn fingerprint(text: &str) -> String {
 }
 
 impl Piece {
+    /// From `pub fn` to the type it returns, on one line.
+    pub fn signature(&self) -> String {
+        const CLAUSES: &[&str] = &[
+            "requires",
+            "recommends",
+            "ensures",
+            "returns",
+            "decreases",
+            "opens_invariants",
+            "no_unwind",
+        ];
+        // `before` ends with the open brace of the function; it has to be closed to be parsed.
+        let tokens = format!("{}}}", self.before).parse::<TokenStream>();
+        let mut tokens = tokens.unwrap_or_default().into_iter().peekable();
+        while tokens
+            .next_if(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == '#'))
+            .is_some()
+        {
+            tokens.next();
+        }
+        let signature: Vec<TokenTree> = tokens
+            .take_while(|t| match t {
+                TokenTree::Ident(i) => !CLAUSES.contains(&i.to_string().as_str()),
+                TokenTree::Group(g) => g.delimiter() != Delimiter::Brace,
+                _ => true,
+            })
+            .collect();
+        let text = match signature.as_slice() {
+            [first, .., last] => {
+                &self.before[first.span().byte_range().start..last.span().byte_range().end]
+            }
+            _ => &self.before,
+        };
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     /// The parameter names, taken from the signature.
     pub fn parameters(&self) -> Vec<String> {
         // `before` ends with the open brace of the function; it has to be closed to be parsed.
@@ -88,7 +124,7 @@ impl Contract {
         Self::parse(path, &text).with_context(|| format!("contract {}", path.display()))
     }
 
-    fn parse(path: &Path, text: &str) -> Result<Self> {
+    pub fn parse(path: &Path, text: &str) -> Result<Self> {
         let (rest, epilogue) = text
             .split_once("\n//@end\n")
             .context("missing the `//@end` line before the closing brace")?;

@@ -9,6 +9,7 @@ mod parallel;
 mod process;
 mod project;
 mod proposal;
+mod prune;
 mod verus;
 
 use std::io::Read;
@@ -60,10 +61,13 @@ enum Action {
         #[command(flatten)]
         work: Work,
     },
-    /// Show what the AI would receive for a piece.
+    /// Show what the AI would receive for a piece: of the contract, only what the piece reaches.
     Prompt {
         /// `[contract::]piece[.variant]`
         piece: String,
+        /// Show the whole contract.
+        #[arg(long)]
+        full: bool,
         #[command(flatten)]
         note: Note,
     },
@@ -177,14 +181,14 @@ fn run(cli: &Cli) -> Result<bool> {
                 .with_context(|| format!("fidus.toml has no contract `{contract}`"))?;
             seal(&config, project, work)
         }
-        Action::Prompt { piece, note } => {
+        Action::Prompt { piece, full, note } => {
             let Target { project, piece, .. } = config.target(piece)?;
             project.contract.require_seal()?;
             let accepted = project.accepted()?;
             let sel = project.selection(&accepted);
             print!(
                 "{}",
-                ai_loop::prompt(&project.contract, piece, &sel, note.note.as_deref())
+                ai_loop::prompt(&project.contract, piece, &sel, note.note.as_deref(), *full)
             );
             Ok(true)
         }

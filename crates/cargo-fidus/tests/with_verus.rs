@@ -657,3 +657,49 @@ fn rustc_advice_says_what_to_write() {
     let (_, json) = propose("pub proof fn a() {}", "proof { a(); } 7");
     assert!(!json.to_string().contains("use crate::"), "{json}");
 }
+
+#[test]
+fn the_prompt_leaves_out_what_the_piece_does_not_reach() {
+    let contract = SEVEN
+        .replace(
+            "//@piece",
+            "pub open spec fn lucky(n: u64) -> bool { n == 7 }
+pub open spec fn unlucky(n: u64) -> bool { n == 13 }
+//@piece thirteen
+/// Bad luck.
+pub fn thirteen() -> (r: u64)
+    ensures unlucky(r),
+{
+    //@body
+}
+//@piece",
+        )
+        .replace("r == 7", "lucky(r)");
+    let folder = unsealed(&contract, "");
+    let run = |a: &[&str]| fidus(folder.path(), a);
+    assert!(run(&["seal", "seven"]).status.success());
+    let path = folder.path().join("seven.accepted");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("thirteen.txt"), "=== body\n13\n").unwrap();
+
+    let short = text(&run(&["prompt", "seven"]));
+    assert!(short.contains("fn lucky(n: u64)"), "{short}");
+    assert!(!short.contains("fn unlucky"), "{short}");
+    assert!(short.contains("does not use it: `unlucky`"), "{short}");
+    assert!(
+        short.contains("\n// pub fn thirteen() -> (r: u64)\n") && !short.contains("Bad luck"),
+        "{short}"
+    );
+    let full = text(&run(&["prompt", "seven", "--full"]));
+    assert!(
+        full.contains("fn unlucky") && full.contains("ensures unlucky(r)"),
+        "{full}"
+    );
+
+    // The loop asks with the short one, and what was left out can still be used.
+    let ai = "cat > prompt; echo '=== body\nlet n = thirteen(); assert(unlucky(n)); n - 6'";
+    let output = run(&["loop", "seven", "--ai", ai]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let sent = std::fs::read_to_string(folder.path().join("prompt")).unwrap();
+    assert_eq!(sent, short);
+}
