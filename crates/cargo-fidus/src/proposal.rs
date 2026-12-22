@@ -5,8 +5,9 @@
 //! end, locks that wait forever and declaring oneself `trusted`. This filter closes those too.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use serde::Serialize;
 
@@ -19,6 +20,12 @@ pub struct Proposal {
 pub enum Answer {
     Proposal(Proposal),
     GiveUp(String),
+}
+
+/// A change to the previous proposal: `old` has to be in it exactly once.
+struct Edit {
+    old: String,
+    new: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -146,41 +153,142 @@ const BEFORE_NEGATION: &[&str] = &[
     "by",
 ];
 
-impl Proposal {
-    pub fn read(text: &str) -> Result<Answer> {
-        const TITLES: [&str; 3] = ["=== helpers", "=== body", "=== give up"];
-        let mut sections: [Option<String>; 3] = Default::default();
-        let mut current = None;
-        for line in text.lines() {
-            if let Some(i) = TITLES.iter().position(|t| *t == line.trim_end()) {
-                if sections[i].is_some() {
-                    bail!("the section `{line}` appears twice");
-                }
-                sections[i] = Some(String::new());
-                current = Some(i);
-            } else if let Some(section) = current.and_then(|i: usize| sections[i].as_mut()) {
-                // Many AIs wrap the code in ```; once it closes, what follows is just talk.
-                if line.trim_start().starts_with("```") {
-                    if !section.trim().is_empty() {
-                        current = None;
-                    }
-                    continue;
-                }
+const HELPERS: &str = "=== helpers";
+const BODY: &str = "=== body";
+const GIVE_UP: &str = "=== give up";
+const REPLACE: &str = "=== replace";
+const WITH: &str = "=== with";
+
+/// The sections in the order they came, each with its title.
+fn sections(text: &str) -> Vec<(&'static str, String)> {
+    let mut sections: Vec<(&str, String)> = Vec::new();
+    let mut open = false;
+    let mut fenced = false;
+    for line in text.lines() {
+        let title = [HELPERS, BODY, GIVE_UP, REPLACE, WITH]
+            .into_iter()
+            .find(|t| *t == line.trim_end());
+        let fence = line.trim_start().starts_with("```");
+        if let Some(title) = title {
+            sections.push((title, String::new()));
+            open = true;
+        } else if let Some((title, section)) = sections.last_mut().filter(|_| open) {
+            // Many AIs wrap the code in ```; once it closes, what follows is just talk.
+            if !fence {
                 section.push_str(line);
                 section.push('\n');
+            } else if !section.trim().is_empty() || (*title == WITH && fenced) {
+                // Only the text that goes in place of another may be empty.
+                open = false;
             }
         }
-        let [helpers, body, give_up] = sections;
+        fenced ^= fence;
+    }
+    sections
+}
+
+impl Proposal {
+    /// With a `previous` proposal, the answer may also be a list of edits to it.
+    pub fn read(text: &str, previous: Option<&Self>) -> Result<Answer> {
+        let (mut helpers, mut body, mut give_up) = (None, None, None);
+        let mut edits = Vec::new();
+        let mut sections = sections(text).into_iter().peekable();
+        while let Some((title, section)) = sections.next() {
+            let whole = match title {
+                HELPERS => &mut helpers,
+                BODY => &mut body,
+                GIVE_UP => &mut give_up,
+                REPLACE => {
+                    let Some((_, new)) = sections.next_if(|(t, _)| *t == WITH) else {
+                        bail!("a `{REPLACE}` has no `{WITH}` right after it");
+                    };
+                    let trim = |t: &str| t.trim_matches('\n').to_string();
+                    edits.push(Edit {
+                        old: trim(&section),
+                        new: trim(&new),
+                    });
+                    continue;
+                }
+                _ => bail!("a `{WITH}` has no `{REPLACE}` right before it"),
+            };
+            ensure!(whole.is_none(), "the section `{title}` appears twice");
+            *whole = Some(section);
+        }
         if let Some(reason) = give_up {
             return Ok(Answer::GiveUp(reason.trim().to_string()));
         }
+        if !edits.is_empty() {
+            let Some(previous) = previous else {
+                bail!("there is no previous proposal to edit: send `{HELPERS}` and `{BODY}` whole");
+            };
+            return Ok(Answer::Proposal(previous.edited(&edits, helpers, body)?));
+        }
         let Some(body) = body else {
-            bail!("missing the section `=== body`")
+            bail!("missing the section `{BODY}`")
         };
         Ok(Answer::Proposal(Self {
             helpers: helpers.unwrap_or_default(),
             body,
         }))
+    }
+
+    /// Applies every edit or none. A section that came whole replaces the previous one.
+    fn edited(
+        &self,
+        edits: &[Edit],
+        helpers: Option<String>,
+        body: Option<String>,
+    ) -> Result<Self> {
+        let mut problems = Vec::new();
+        let mut places: Vec<(usize, Range<usize>, usize)> = Vec::new();
+        for (i, Edit { old, .. }) in edits.iter().enumerate() {
+            let found: Vec<(usize, Range<usize>, usize)> = [&self.helpers, &self.body]
+                .into_iter()
+                .enumerate()
+                .flat_map(|(part, text)| {
+                    (0..text.len())
+                        .filter(|at| text.as_bytes()[*at..].starts_with(old.as_bytes()))
+                        .map(move |at| (part, at..at + old.len(), i))
+                })
+                .collect();
+            let problem = match found.as_slice() {
+                _ if old.trim().is_empty() => "the text to replace is empty".to_string(),
+                [] => "this text is not in your previous attempt, copy it exactly".to_string(),
+                [(0, ..)] if helpers.is_some() => format!("you also sent `{HELPERS}` whole"),
+                [(1, ..)] if body.is_some() => format!("you also sent `{BODY}` whole"),
+                [one] => {
+                    places.push(one.clone());
+                    continue;
+                }
+                many => format!(
+                    "this text appears {} times, include more of what is around it",
+                    many.len()
+                ),
+            };
+            problems.push(format!("edit {}: {problem}:\n{old}", i + 1));
+        }
+        places.sort_by_key(|(part, range, _)| (*part, range.start));
+        for pair in places.windows(2) {
+            if pair[0].0 == pair[1].0 && pair[0].1.end > pair[1].1.start {
+                let (a, b) = (pair[0].2 + 1, pair[1].2 + 1);
+                problems.push(format!("edits {a} and {b} change the same text"));
+            }
+        }
+        ensure!(
+            problems.is_empty(),
+            "none of the edits were applied:\n{}",
+            problems.join("\n")
+        );
+        let mut parts = [self.helpers.clone(), self.body.clone()];
+        // From the end, so the places still to come do not move.
+        for (part, range, i) in places.into_iter().rev() {
+            parts[part].replace_range(range, &edits[i].new);
+        }
+        let [old_helpers, old_body] = parts;
+        Ok(Self {
+            helpers: helpers.unwrap_or(old_helpers),
+            body: body.unwrap_or(old_body),
+        })
     }
 
     pub fn render(&self) -> String {
@@ -372,23 +480,90 @@ mod tests {
             helpers: "a\n".into(),
             body: "b\n".into(),
         };
-        let Answer::Proposal(q) = Proposal::read(&format!("hello\n{}", p.render())).unwrap() else {
+        let Answer::Proposal(q) = Proposal::read(&format!("hello\n{}", p.render()), None).unwrap()
+        else {
             panic!()
         };
         assert_eq!(p, q);
         assert!(
-            matches!(Proposal::read("=== give up\nno way\n").unwrap(), Answer::GiveUp(m) if m == "no way")
+            matches!(Proposal::read("=== give up\nno way\n", None).unwrap(), Answer::GiveUp(m) if m == "no way")
         );
         for wrapped in [
             "=== body\n```rust\nb\n```\nDone.",
             "Here:\n```\n=== body\nb\n```\nDone.",
         ] {
-            let Answer::Proposal(p) = Proposal::read(wrapped).unwrap() else {
+            let Answer::Proposal(p) = Proposal::read(wrapped, None).unwrap() else {
                 panic!()
             };
             assert_eq!(p.body, "b\n");
         }
-        assert!(Proposal::read("nothing").is_err());
-        assert!(Proposal::read("=== body\na\n=== body\nb").is_err());
+        assert!(Proposal::read("nothing", None).is_err());
+        assert!(Proposal::read("=== body\na\n=== body\nb", None).is_err());
+    }
+
+    fn edit(answer: &str) -> Result<Proposal> {
+        let previous = Proposal {
+            helpers: "one\ntwo\n".into(),
+            body: "  let a = 1;\n  let b = 1;\n  á\n".into(),
+        };
+        match Proposal::read(answer, Some(&previous))? {
+            Answer::Proposal(p) => Ok(p),
+            Answer::GiveUp(_) => panic!(),
+        }
+    }
+
+    #[test]
+    fn edits_change_only_what_they_name() {
+        let p = edit(
+            "=== replace\nlet b = 1;\n=== with\nlet b = 2;\nlet c = 3;\n\n\
+             === replace\none\n=== with\nthree\n",
+        )
+        .unwrap();
+        assert_eq!(p.helpers, "three\ntwo\n");
+        assert_eq!(p.body, "  let a = 1;\n  let b = 2;\nlet c = 3;\n  á\n");
+        // Taking something out, however it is wrapped.
+        for answer in [
+            "=== replace\ntwo\n=== with\n",
+            "=== replace\n```\ntwo\n```\n=== with\n```\n```\nDone.",
+            "```\n=== replace\ntwo\n=== with\n```\nDone.",
+        ] {
+            assert_eq!(edit(answer).unwrap().helpers, "one\n\n", "{answer}");
+        }
+        // A section sent whole, and edits to the other one.
+        let p = edit("=== helpers\nnew\n=== replace\na = 1\n=== with\na = 5\n").unwrap();
+        assert_eq!(p.helpers, "new\n");
+        assert!(p.body.contains("a = 5") && p.body.contains("b = 1"));
+        // The whole answer still works.
+        assert_eq!(edit("=== body\nx\n").unwrap().render(), "=== body\nx\n");
+    }
+
+    #[test]
+    fn edits_that_do_not_fit_say_why() {
+        for (answer, reason) in [
+            (
+                "=== replace\nthree\n=== with\nx",
+                "edit 1: this text is not in",
+            ),
+            ("=== replace\n= 1;\n=== with\nx", "appears 2 times"),
+            ("=== replace\n\n=== with\nx", "is empty"),
+            ("=== replace\none\n", "no `=== with`"),
+            ("=== with\none\n", "no `=== replace`"),
+            (
+                "=== replace\none\ntwo\n=== with\nx\n=== replace\ntwo\n=== with\ny",
+                "edits 1 and 2 change the same text",
+            ),
+            (
+                "=== replace\none\n=== with\nx\n=== replace\nzzz\n=== with\ny",
+                "none of the edits were applied:\nedit 2",
+            ),
+            (
+                "=== helpers\nx\n=== replace\none\n=== with\ny",
+                "you also sent `=== helpers` whole",
+            ),
+        ] {
+            let error = edit(answer).unwrap_err().to_string();
+            assert!(error.contains(reason), "{answer}\n{error}");
+        }
+        assert!(Proposal::read("=== replace\na\n=== with\nb", None).is_err());
     }
 }

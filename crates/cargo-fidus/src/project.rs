@@ -59,7 +59,7 @@ impl Project {
             };
             let text = std::fs::read_to_string(&path)?;
             let Answer::Proposal(p) =
-                Proposal::read(&text).with_context(|| format!("in {}", path.display()))?
+                Proposal::read(&text, None).with_context(|| format!("in {}", path.display()))?
             else {
                 bail!("{} is not a proposal", path.display());
             };

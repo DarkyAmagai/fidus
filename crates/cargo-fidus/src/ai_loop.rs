@@ -22,6 +22,24 @@ const STUCK: usize = 3;
 /// How many attempts before the last one the AI gets to see, so it does not go back to them.
 const EARLIER: usize = 3;
 
+/// Only from the second attempt on: before that there is nothing to edit.
+const EDITS: &str = "
+## How to answer this time
+
+Do not send again what is already right. Send only the changes to your previous attempt, as many
+pairs as you need:
+
+```
+=== replace
+(text copied exactly from your previous attempt; it must appear there only once)
+=== with
+(what goes in its place; leave it empty to delete the text)
+```
+
+Everything else stays as it was. To add something, replace a line with itself plus the new lines.
+You can also send `=== helpers` or `=== body` whole, and it takes the place of the previous one.
+";
+
 pub struct Options<'a> {
     /// How it appears in the log: the piece and its variant.
     pub name: &'a str,
@@ -40,7 +58,10 @@ pub enum Outcome {
 }
 
 struct Attempt {
-    proposal: String,
+    /// What was checked. If the answer could not be read, the answer.
+    text: String,
+    /// What the next edits apply to.
+    proposal: Option<Proposal>,
     response: Value,
 }
 
@@ -126,7 +147,9 @@ pub fn run(
         }
 
         let start = Instant::now();
-        let (text, response, proved) = match Proposal::read(&output.stdout) {
+        let mut proved = false;
+        let previous = history.iter().rev().find_map(|a| a.proposal.as_ref());
+        let (text, response, mut proposal) = match Proposal::read(&output.stdout, previous) {
             Err(e) => (
                 output.stdout,
                 json!({"verdict": "malformed", "errors": [e.to_string()]}),
@@ -146,12 +169,8 @@ pub fn run(
             }
             Ok(Answer::Proposal(p)) => {
                 let verdict = project.evaluate(verus, piece, &p, sel)?;
-                let proved = matches!(verdict, Verdict::Proved { .. });
-                (
-                    p.render(),
-                    serde_json::to_value(verdict)?,
-                    proved.then_some(p),
-                )
+                proved = matches!(verdict, Verdict::Proved { .. });
+                (p.render(), serde_json::to_value(verdict)?, Some(p))
             }
         };
         let ms = start.elapsed().as_millis();
@@ -168,21 +187,22 @@ pub fn run(
             "attempt {attempt}: {} ({ms} ms)",
             response["verdict"].as_str().unwrap_or("?")
         );
-        if let Some(p) = proved {
+        if let Some(p) = proposal.take_if(|_| proved) {
             return Ok(Outcome::Proved {
                 attempts: attempt,
                 proposal: p,
             });
         }
 
-        if let Some(i) = history.iter().position(|a| a.proposal == text) {
+        if let Some(i) = history.iter().position(|a| a.text == text) {
             return Ok(gave_up(format!(
                 "the AI sent exactly the same proposal as in attempt {}",
                 i + 1
             )));
         }
         history.push(Attempt {
-            proposal: text,
+            text,
+            proposal,
             response,
         });
         let last = &history[history.len() - 1];
@@ -232,22 +252,36 @@ fn write_prompt(
     if let Some(note) = note {
         text += &format!("\n## Also\n\n{note}\n");
     }
-    if let Some((last, earlier)) = history.split_last() {
-        let first = earlier.len().saturating_sub(EARLIER);
-        if !earlier.is_empty() {
-            text += "\n## Earlier attempts\n\nNone of these passed. Do not send them again.\n";
-        }
-        for (i, a) in earlier.iter().enumerate().skip(first) {
-            text += &format!("\nAttempt {}:\n\n```\n", i + 1);
-            text += &a.proposal;
-            text += "```\n\n";
-            text += &a.summary();
-        }
-        text += "\n## Your previous attempt\n\n```\n";
-        text += &last.proposal;
-        text += "```\n\n## Why it did not pass\n\n```json\n";
-        text += &format!("{:#}", last.response);
-        text += "\n```\n";
+    let Some(last) = history.last() else {
+        return text;
+    };
+    // If the last answer could not be read, the edits still apply to the one before it.
+    let editable = history.iter().rposition(|a| a.proposal.is_some());
+    let previous = editable.unwrap_or(history.len() - 1);
+    let earlier = &history[..previous];
+    if !earlier.is_empty() {
+        text += "\n## Earlier attempts\n\nNone of these passed. Do not send them again.\n";
+    }
+    let first = earlier.len().saturating_sub(EARLIER);
+    for (i, a) in earlier.iter().enumerate().skip(first) {
+        text += &format!("\nAttempt {}:\n\n```\n", i + 1);
+        text += &a.text;
+        text += "```\n\n";
+        text += &a.summary();
+    }
+    let mut show = |title: &str, a: &Attempt| {
+        text += &format!("\n## {title}\n\n```\n{}\n```\n", a.text.trim_end());
+        text += &format!(
+            "\n## Why it did not pass\n\n```json\n{:#}\n```\n",
+            a.response
+        );
+    };
+    show("Your previous attempt", &history[previous]);
+    if previous + 1 < history.len() {
+        show("Your last answer, which could not be used", last);
+    }
+    if editable.is_some() {
+        text += EDITS;
     }
     text
 }

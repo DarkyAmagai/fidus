@@ -541,3 +541,60 @@ fn the_ai_sees_what_it_already_tried() {
         "{sixth}"
     );
 }
+
+#[test]
+fn from_the_second_attempt_the_ai_may_send_only_the_changes() {
+    let folder = project();
+    // The second one does not fit, and must not be applied even in part. The third one does.
+    let ai = r#"cat > prompt-$FIDUS_ATTEMPT; case $FIDUS_ATTEMPT in
+        1) printf '=== helpers\npub fn six() -> (r: u64) ensures r == 6 { 6 }\n=== body\nlet x = 1;\nai_seven::six()\n';;
+        2) printf '=== replace\nlet x = 1;\n=== with\nlet x = 3;\n=== replace\nnot there\n=== with\n\n';;
+        *) printf '=== replace\nai_seven::six()\n=== with\nai_seven::six() + x\n';;
+    esac"#;
+    let output = fidus(folder.path(), &["loop", "seven", "--ai", ai]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (&json["outcome"], &json["attempts"]),
+        (&"proved".into(), &3.into()),
+        "{json}"
+    );
+    // What is saved is the whole proposal, not the change.
+    let saved = std::fs::read_to_string(folder.path().join("seven.accepted/seven.txt")).unwrap();
+    assert!(
+        saved.contains("ensures r == 6") && saved.contains("let x = 1;\nai_seven::six() + x"),
+        "{saved}"
+    );
+
+    let prompt =
+        |n: u32| std::fs::read_to_string(folder.path().join(format!("prompt-{n}"))).unwrap();
+    assert!(!prompt(1).contains("=== replace"));
+    assert!(prompt(2).contains("=== replace"));
+    let third = prompt(3);
+    let (before, after) = third.split_once("## Your last answer").unwrap();
+    assert!(
+        before.contains("let x = 1;") && !before.contains("let x = 3;"),
+        "{third}"
+    );
+    assert!(
+        after.contains("edit 2: this text is not in your previous attempt"),
+        "{third}"
+    );
+}
+
+/// Each edit looks harmless on its own; the filter has to read the result.
+#[test]
+fn edits_go_through_the_same_filter() {
+    for (old, new) in [("sume", "assume"), ("7 }", "7 } } pub fn other() { {")] {
+        let folder = project();
+        let ai = format!(
+            "if [ $FIDUS_ATTEMPT = 1 ]; then printf '=== body\n{{ sume(false); 7 }}\n'; \
+             else printf '=== replace\n{old}\n=== with\n{new}\n'; fi"
+        );
+        let output = fidus(folder.path(), &["loop", "seven", "--ai", &ai, "--max", "2"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let log = folder.path().join("target/fidus-attempts.jsonl");
+        let log = std::fs::read_to_string(log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["response"]["verdict"], "cheat", "{last}");
+    }
+}

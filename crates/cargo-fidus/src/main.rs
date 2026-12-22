@@ -200,7 +200,7 @@ fn run(cli: &Cli) -> Result<bool> {
             } = config.target(piece)?;
             project.contract.require_seal()?;
             let verus = open_verus(&config, timeout)?;
-            let Answer::Proposal(proposal) = Proposal::read(&read(proposal)?)? else {
+            let Answer::Proposal(proposal) = Proposal::read(&read(proposal)?, None)? else {
                 bail!("the proposal says it gives up");
             };
             let accepted = project.accepted()?;
