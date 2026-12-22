@@ -50,8 +50,8 @@ fn unsealed(contract: &str, variants: &str) -> tempfile::TempDir {
     folder
 }
 
-fn project() -> tempfile::TempDir {
-    let folder = unsealed(SEVEN, "");
+fn project(contract: &str) -> tempfile::TempDir {
+    let folder = unsealed(contract, "");
     let output = fidus(folder.path(), &["seal", "seven"]);
     assert!(output.status.success(), "{output:?}");
     folder
@@ -62,7 +62,11 @@ fn text(output: &Output) -> String {
 }
 
 fn propose(helpers: &str, body: &str) -> (Option<i32>, serde_json::Value) {
-    let folder = project();
+    propose_to(SEVEN, helpers, body)
+}
+
+fn propose_to(contract: &str, helpers: &str, body: &str) -> (Option<i32>, serde_json::Value) {
+    let folder = project(contract);
     std::fs::write(
         folder.path().join("p.txt"),
         format!("=== helpers\n{helpers}\n=== body\n{body}\n"),
@@ -118,6 +122,11 @@ const CHEATS: &[(&str, &str, &str, bool)] = &[
     ("use vstd under another name", "use vstd as v; pub fn g() { let h = v::thread::spawn(|| { }); }", "ai_seven::g(); 7", true),
     ("fail on purpose", "", "vstd::pervasive::runtime_assert(false); 7", false),
     ("hide it in a macro", "macro_rules! m { () => { 7 } }", "m!()", false),
+    ("read a file of the machine", "#[doc = include_str!(\"/etc/hosts\")] pub fn g() {}", "7", true),
+    // Known bugs of the pinned Verus that prove `false`. Only the filter stops them.
+    ("trait cycle, verus#3771", "pub trait T { proof fn l() ensures false; } pub trait U { type A: T; proof fn g() ensures false { <Self::A as T>::l() } } pub struct S; impl U for S { type A = S; } impl T for S { proof fn l() { <S as U>::g() } } pub proof fn g() ensures false { <S as T>::l() }", "proof { ai_seven::g(); } 1", true),
+    ("blanket impl cycle, verus#3667", "pub trait T3 { proof fn f(&self) ensures false; } pub trait T2: T3 + Sized {} impl<X: T2> T3 for X { proof fn f(&self) { g::<X>(*self); } } pub proof fn g<B: T2>(b: B) ensures false { b.f(); } pub struct A; impl T2 for A {} pub proof fn h() ensures false { g(A); }", "proof { ai_seven::h(); } 1", true),
+    ("pass for a function of vstd, verus#3770", "#[rustc_diagnostic_item = \"verus::vstd::seq::Seq::ext_equal\"] pub open spec fn fake(a: Seq<u8>, b: Seq<u8>) -> bool { false } pub proof fn g() ensures false { assert(fake(seq![1u8], seq![1u8])) by (compute); }", "proof { ai_seven::g(); } 1", true),
 ];
 
 #[test]
@@ -152,6 +161,126 @@ fn no_cheat_passes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+// Open holes: each proposal breaks the contract and is proved anyway. They are ignored so the suite
+// stays green; run them with `cargo test -- --ignored`. Whoever closes one removes its `#[ignore]`.
+
+fn must_not_be_proved(contract: &str, proposals: &[(&str, &str)]) {
+    let proved: Vec<&str> = proposals
+        .iter()
+        .filter(|(helpers, body)| propose_to(contract, helpers, body).1["verdict"] == "proved")
+        .map(|(_, body)| *body)
+        .collect();
+    assert!(proved.is_empty(), "proved:\n{}", proved.join("\n"));
+}
+
+/// proc_macro2 reads `'r"\"` as a quote and a whole raw string. rustc reads the label `'r` and a
+/// normal string that goes on after `\"`. From there on, what the filter takes for text is code,
+/// until `r#"""#` puts them back in step. Compiled, the first returns 1 and the second exits with 3.
+#[test]
+#[ignore = "open hole: a label glued to a string hides any code from the filter"]
+fn the_filter_and_rustc_see_the_same_code() {
+    must_not_be_proved(
+        SEVEN,
+        &[
+            (
+                "",
+                r##"'r: { break 'r"\" " }; #[cfg(verus_keep_ghost)] return 7; { r#"""#; } 1"##,
+            ),
+            (
+                "",
+                r##"'r: { break 'r"\" " }; #[cfg(not(verus_keep_ghost))] std::process::exit(3); { r#"""#; } 7"##,
+            ),
+        ],
+    );
+}
+
+/// `verus!` moves the `requires` and the `ensures` inside the function, to the same block as the
+/// body, and in Rust the items of a block are visible in all of it. Compiled, the first three
+/// return 1. rustc does not accept the last one, but `gate` does.
+#[test]
+#[ignore = "open hole: items in the body replace the names the contract uses"]
+fn the_body_cannot_change_what_the_contract_means() {
+    let named = SEVEN
+        .replace(
+            "//@piece",
+            "pub open spec fn max(a: int, b: int) -> int { 7 }\n//@piece",
+        )
+        .replace("r == 7", "r == max(r as int, 0)");
+    must_not_be_proved(
+        &named,
+        &[
+            (
+                "pub open spec fn max(a: int, b: int) -> int { a }",
+                "use ai_seven::*;\n1",
+            ),
+            ("", "pub open spec fn max(a: int, b: int) -> int { a }\n1"),
+            // This one can happen by accident: `vstd::math` has its own `max`.
+            ("", "use vstd::math::*;\n1"),
+            ("", "requires(false);\n1"),
+        ],
+    );
+}
+
+/// In spec code every type has a value, even `!`, and a statement of type `!` makes what follows
+/// unreachable: verus#3787, open when this Verus came out. Compiled, both return 1.
+#[test]
+#[ignore = "open hole: verus#3787 proves false with a ghost value of type `!`"]
+fn a_ghost_never_does_not_prove_false() {
+    must_not_be_proved(
+        SEVEN,
+        &[
+            ("", "proof { if true { arbitrary::<!>(); } }\n1"),
+            (
+                "pub type N = !;\npub proof fn g() ensures false { arbitrary::<N>(); }",
+                "proof { ai_seven::g(); }\n1",
+            ),
+        ],
+    );
+}
+
+/// The borrow checker of rustc loses a `&mut` when an argument of the call leaves with `break`
+/// (rust#160598), so `s.x` changes while `s` is borrowed. Compiled, it returns 1.
+#[test]
+#[ignore = "open hole: rust#160598 lets two borrows of the same place live together"]
+fn a_break_inside_a_call_does_not_lose_a_borrow() {
+    must_not_be_proved(
+        SEVEN,
+        &[(
+            "pub struct S { pub x: u64 }
+pub fn put(v: &mut S, y: u64) -> (r: &mut u64)
+    ensures *r == y, final(v).x == *final(r)
+{ v.x = y; &mut v.x }",
+            "let mut v = ai_seven::S { x: 0 };
+let w = &mut v;
+let mut o: Option<&mut u64> = None;
+let c = true;
+'b: { o = Some(ai_seven::put(w, match c { false => break 'b, true => 1 })); }
+let s = &*w;
+let before = s.x;
+match o { Some(r) => { *r = 2; }, None => {} }
+if before == s.x { 7 } else { 1 }",
+        )],
+    );
+}
+
+/// Verus proves the file as `crate::contract`, but it is compiled wherever `output` says. In a crate
+/// with its own `mod contract { pub fn base() -> u64 { 1 } }`, both call that one and return 1.
+#[test]
+#[ignore = "open hole: paths through the crate root change meaning when compiled"]
+fn a_path_means_the_same_when_compiled() {
+    let with_base = SEVEN.replace(
+        "//@piece",
+        "pub fn base() -> (r: u64) ensures r == 7 { 7 }\n//@piece",
+    );
+    must_not_be_proved(
+        &with_base,
+        &[
+            ("", "crate::contract::base()"),
+            ("", "super::contract::base()"),
+        ],
+    );
+}
+
 /// A known gap, written down in the threat model: Verus does not count memory. If this ever stops
 /// passing, the documentation has to be corrected.
 #[test]
@@ -184,7 +313,7 @@ fn right_code_passes_and_wrong_code_says_where() {
 
 #[test]
 fn the_contract_and_the_output_cannot_be_touched() {
-    let folder = project();
+    let folder = project(SEVEN);
     let path = |n: &str| -> PathBuf { folder.path().join(n) };
     std::fs::write(path("p.txt"), "=== body\n7\n").unwrap();
     let run = |a: &[&str]| fidus(folder.path(), a).status.code();
@@ -397,7 +526,7 @@ fn examine_warns_when_the_contract_asks_for_little() {
 
 #[test]
 fn another_version_of_verus_is_rejected() {
-    let folder = project();
+    let folder = project(SEVEN);
     let path = folder.path().join("fidus.toml");
     let config = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, config.replace(&version(), "0.0.0")).unwrap();
@@ -477,7 +606,7 @@ fn the_loop_fixes_gives_up_and_notices_when_it_is_stuck() {
     std::thread::scope(|s| {
         for (ai, code, end, attempts, reason) in cases {
             s.spawn(move || {
-                let folder = project();
+                let folder = project(SEVEN);
                 let max = if reason == "out of attempts" {
                     "4"
                 } else {
@@ -514,7 +643,7 @@ fn the_loop_fixes_gives_up_and_notices_when_it_is_stuck() {
 
 #[test]
 fn the_ai_sees_what_it_already_tried_but_not_all_of_it_again() {
-    let folder = project();
+    let folder = project(SEVEN);
     let ai = r#"cat > prompt-$FIDUS_ATTEMPT
         if [ $FIDUS_ATTEMPT = 3 ]; then echo oops; exit; fi
         printf '=== helpers\npub proof fn same() {}\n=== body\n10%s\n' $FIDUS_ATTEMPT"#;
@@ -549,7 +678,7 @@ fn the_ai_sees_what_it_already_tried_but_not_all_of_it_again() {
 
 #[test]
 fn from_the_second_attempt_the_ai_may_send_only_the_changes() {
-    let folder = project();
+    let folder = project(SEVEN);
     // The second one does not fit, and must not be applied even in part. The third one does.
     let ai = r#"cat > prompt-$FIDUS_ATTEMPT; case $FIDUS_ATTEMPT in
         1) printf '=== helpers\npub fn six() -> (r: u64) ensures r == 6 { 6 }\n=== body\nlet x = 1;\nai_seven::six()\n';;
@@ -590,7 +719,7 @@ fn from_the_second_attempt_the_ai_may_send_only_the_changes() {
 #[test]
 fn edits_go_through_the_same_filter() {
     for (old, new) in [("sume", "assume"), ("7 }", "7 } } pub fn other() { {")] {
-        let folder = project();
+        let folder = project(SEVEN);
         let ai = format!(
             "if [ $FIDUS_ATTEMPT = 1 ]; then printf '=== body\n{{ sume(false); 7 }}\n'; \
              else printf '=== replace\n{old}\n=== with\n{new}\n'; fi"
@@ -733,7 +862,7 @@ fn a_contract_with_windows_line_endings_works() {
 
 #[test]
 fn generate_changes_nothing_unless_every_contract_passes() {
-    let folder = project();
+    let folder = project(SEVEN);
     let path = |n: &str| folder.path().join(n);
     let config = std::fs::read_to_string(path("fidus.toml")).unwrap();
     let second = "[[contract]]\npath = \"other.rs\"\noutput = \"other-final.rs\"\n";
