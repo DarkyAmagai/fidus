@@ -1,0 +1,181 @@
+=== helpers
+/// Adding at the end something no smaller than the rest keeps the order.
+pub proof fn push_keeps_order(r: Seq<u64>, x: u64)
+    requires
+        sorted(r),
+        forall|s: int| 0 <= s < r.len() ==> r[s] <= x,
+    ensures
+        sorted(r.push(x)),
+{
+    let a = r.push(x);
+    assert forall|s: int, t: int| 0 <= s < t < a.len() implies a[s] <= a[t] by {
+        assert(a[s] == r[s]);
+        if t < r.len() {
+            assert(r[s] <= r[t]);
+        } else {
+            assert(a[t] == x);
+        }
+    }
+}
+
+/// Merges two sorted lists into one.
+pub fn merge(a: &Vec<u64>, b: &Vec<u64>) -> (r: Vec<u64>)
+    requires
+        sorted(a@),
+        sorted(b@),
+    ensures
+        sorted(r@),
+        r@.to_multiset() == a@.to_multiset().add(b@.to_multiset()),
+{
+    let na = a.len();
+    let nb = b.len();
+    let mut r: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    proof {
+        let ea = a@.subrange(0, 0);
+        let eb = b@.subrange(0, 0);
+        vstd::seq_lib::lemma_multiset_commutative(ea, eb);
+        assert(r@ =~= ea + eb);
+    }
+    while i < na || j < nb
+        invariant
+            na == a@.len(),
+            nb == b@.len(),
+            i <= na,
+            j <= nb,
+            sorted(a@),
+            sorted(b@),
+            sorted(r@),
+            forall|s: int, t: int| 0 <= s < r@.len() && i <= t < na ==> r@[s] <= a@[t],
+            forall|s: int, t: int| 0 <= s < r@.len() && j <= t < nb ==> r@[s] <= b@[t],
+            r@.to_multiset() == a@.subrange(0, i as int).to_multiset().add(
+                b@.subrange(0, j as int).to_multiset(),
+            ),
+        decreases (na - i) + (nb - j),
+    {
+        let ghost prev = r@;
+        let ghost pa = a@.subrange(0, i as int);
+        let ghost pb = b@.subrange(0, j as int);
+        if j == nb || (i < na && a[i] <= b[j]) {
+            let x = a[i];
+            proof {
+                assert forall|s: int| 0 <= s < prev.len() implies prev[s] <= x by {
+                    assert(prev[s] <= a@[i as int]);
+                }
+                push_keeps_order(prev, x);
+                vstd::seq_lib::to_multiset_build(prev, x);
+                vstd::seq_lib::to_multiset_build(pa, x);
+                assert(a@.subrange(0, i as int + 1) =~= pa.push(x));
+                assert(pa.to_multiset().add(pb.to_multiset()).insert(x) =~= pa.to_multiset().insert(
+                    x,
+                ).add(pb.to_multiset()));
+            }
+            r.push(x);
+            proof {
+                assert forall|s: int, t: int| 0 <= s < r@.len() && i + 1 <= t < na implies r@[s]
+                    <= a@[t] by {
+                    assert(a@[i as int] <= a@[t]);
+                    if s < prev.len() {
+                        assert(r@[s] == prev[s]);
+                        assert(prev[s] <= a@[t]);
+                    }
+                }
+                assert forall|s: int, t: int| 0 <= s < r@.len() && j <= t < nb implies r@[s]
+                    <= b@[t] by {
+                    if s < prev.len() {
+                        assert(r@[s] == prev[s]);
+                        assert(prev[s] <= b@[t]);
+                    } else {
+                        assert(x <= b@[j as int]);
+                        if t > j {
+                            assert(b@[j as int] <= b@[t]);
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        } else {
+            let x = b[j];
+            proof {
+                assert forall|s: int| 0 <= s < prev.len() implies prev[s] <= x by {
+                    assert(prev[s] <= b@[j as int]);
+                }
+                push_keeps_order(prev, x);
+                vstd::seq_lib::to_multiset_build(prev, x);
+                vstd::seq_lib::to_multiset_build(pb, x);
+                assert(b@.subrange(0, j as int + 1) =~= pb.push(x));
+                assert(pa.to_multiset().add(pb.to_multiset()).insert(x) =~= pa.to_multiset().add(
+                    pb.to_multiset().insert(x),
+                ));
+            }
+            r.push(x);
+            proof {
+                assert forall|s: int, t: int| 0 <= s < r@.len() && j + 1 <= t < nb implies r@[s]
+                    <= b@[t] by {
+                    assert(b@[j as int] <= b@[t]);
+                    if s < prev.len() {
+                        assert(r@[s] == prev[s]);
+                        assert(prev[s] <= b@[t]);
+                    }
+                }
+                assert forall|s: int, t: int| 0 <= s < r@.len() && i <= t < na implies r@[s]
+                    <= a@[t] by {
+                    if s < prev.len() {
+                        assert(r@[s] == prev[s]);
+                        assert(prev[s] <= a@[t]);
+                    } else {
+                        assert(x <= a@[i as int]);
+                        if t > i {
+                            assert(a@[i as int] <= a@[t]);
+                        }
+                    }
+                }
+            }
+            j = j + 1;
+        }
+    }
+    proof {
+        assert(a@.subrange(0, i as int) =~= a@);
+        assert(b@.subrange(0, j as int) =~= b@);
+    }
+    r
+}
+
+/// Sorts `v[lo..hi]`: splits in half, sorts each half and merges them.
+pub fn sort_range(v: &Vec<u64>, lo: usize, hi: usize) -> (r: Vec<u64>)
+    requires
+        lo <= hi <= v@.len(),
+    ensures
+        sorted(r@),
+        r@.to_multiset() == v@.subrange(lo as int, hi as int).to_multiset(),
+    decreases hi - lo,
+{
+    if hi - lo <= 1 {
+        let mut r: Vec<u64> = Vec::new();
+        if lo < hi {
+            r.push(v[lo]);
+        }
+        proof {
+            assert(r@ =~= v@.subrange(lo as int, hi as int));
+        }
+        r
+    } else {
+        let mid = lo + (hi - lo) / 2;
+        let a = sort_range(v, lo, mid);
+        let b = sort_range(v, mid, hi);
+        proof {
+            let sa = v@.subrange(lo as int, mid as int);
+            let sb = v@.subrange(mid as int, hi as int);
+            vstd::seq_lib::lemma_multiset_commutative(sa, sb);
+            assert(v@.subrange(lo as int, hi as int) =~= sa + sb);
+        }
+        merge(&a, &b)
+    }
+}
+=== body
+    let r = ai_sort::sort_range(&v, 0, v.len());
+    proof {
+        assert(v@.subrange(0, v@.len() as int) =~= v@);
+    }
+    r

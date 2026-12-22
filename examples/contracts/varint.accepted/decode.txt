@@ -1,0 +1,131 @@
+=== helpers
+/// A sequence cannot start with two different numbers.
+pub proof fn unique(s: Seq<u8>, n: nat, m: nat)
+    requires
+        leb128(n).is_prefix_of(s),
+        leb128(m).is_prefix_of(s),
+    ensures
+        n == m,
+    decreases n,
+{
+    assert(leb128(n)[0] == s[0]);
+    assert(leb128(m)[0] == s[0]);
+    if n >= 128 && m >= 128 {
+        rest(s, n);
+        rest(s, m);
+        unique(s.skip(1), n / 128, m / 128);
+    }
+}
+
+/// If `s` starts with a number of several bytes, the rest of it follows the first byte.
+pub proof fn rest(s: Seq<u8>, n: nat)
+    requires
+        n >= 128,
+        leb128(n).is_prefix_of(s),
+    ensures
+        s[0] == n % 128 + 128,
+        leb128(n / 128).is_prefix_of(s.skip(1)),
+{
+    let tail = leb128(n / 128);
+    assert(leb128(n) == seq![(n % 128 + 128) as u8] + tail);
+    assert(s[0] == leb128(n)[0]);
+    assert forall|i: int| 0 <= i < tail.len() implies tail[i] == s.skip(1)[i] by {
+        assert(tail[i] == leb128(n)[i + 1]);
+        assert(leb128(n)[i + 1] == s[i + 1]);
+    }
+    assert(tail =~= s.skip(1).subrange(0, tail.len() as int));
+}
+
+/// Reads from `i` a number no greater than `max`.
+pub fn read(b: &[u8], i: usize, max: u64) -> (r: Option<(u64, usize)>)
+    requires
+        i <= b@.len(),
+    ensures
+        r is Some ==> (r->0).0 <= max && i + (r->0).1 <= b@.len() && b@.subrange(
+            i as int,
+            i + (r->0).1,
+        ) == leb128((r->0).0 as nat),
+        r is None ==> forall|n: u64|
+            n <= max ==> !(#[trigger] leb128(n as nat)).is_prefix_of(b@.skip(i as int)),
+    decreases max,
+{
+    let ghost s = b@.skip(i as int);
+    if i == b.len() {
+        proof {
+            assert forall|n: u64| n <= max implies !(#[trigger] leb128(n as nat)).is_prefix_of(s) by {
+                assert(leb128(n as nat).len() > 0);
+            }
+        }
+        return None;
+    }
+    let c = b[i];
+    assert(s[0] == c);
+    if c < 128 {
+        proof {
+            assert(b@.subrange(i as int, i + 1) =~= leb128(c as nat));
+            assert(leb128(c as nat) =~= s.subrange(0, 1));
+        }
+        if c as u64 <= max {
+            return Some((c as u64, 1));
+        }
+        proof {
+            assert forall|n: u64| n <= max implies !(#[trigger] leb128(n as nat)).is_prefix_of(s) by {
+                if leb128(n as nat).is_prefix_of(s) {
+                    unique(s, n as nat, c as nat);
+                }
+            }
+        }
+        return None;
+    }
+    if max < 128 {
+        proof {
+            assert forall|n: u64| n <= max implies !(#[trigger] leb128(n as nat)).is_prefix_of(s) by {
+                assert(leb128(n as nat)[0] == n);
+            }
+        }
+        return None;
+    }
+    let next = read(b, i + 1, max / 128);
+    assert(s.skip(1) =~= b@.skip(i + 1));
+    if let Some((m, k)) = next {
+        let low = c as u64 - 128;
+        if m > 0 && (m < max / 128 || low <= max % 128) {
+            let n = m * 128 + low;
+            proof {
+                assert(n / 128 == m && n % 128 == low);
+                assert(b@.subrange(i as int, i + k + 1) =~= seq![c] + b@.subrange(i + 1, i + 1 + k));
+            }
+            return Some((n, k + 1));
+        }
+        proof {
+            assert forall|n: u64| n <= max implies !(#[trigger] leb128(n as nat)).is_prefix_of(s) by {
+                if leb128(n as nat).is_prefix_of(s) {
+                    if n < 128 {
+                        assert(leb128(n as nat)[0] == n);
+                    } else {
+                        rest(s, n as nat);
+                        assert(leb128(m as nat) =~= s.skip(1).subrange(0, k as int));
+                        unique(s.skip(1), n as nat / 128, m as nat);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    proof {
+        assert forall|n: u64| n <= max implies !(#[trigger] leb128(n as nat)).is_prefix_of(s) by {
+            if leb128(n as nat).is_prefix_of(s) {
+                if n < 128 {
+                    assert(leb128(n as nat)[0] == n);
+                } else {
+                    rest(s, n as nat);
+                    assert(leb128((n / 128) as nat).is_prefix_of(b@.skip(i + 1)));
+                }
+            }
+        }
+    }
+    None
+}
+=== body
+    assert(b@.skip(0) =~= b@);
+    ai_decode::read(b, 0, u64::MAX)

@@ -1,0 +1,149 @@
+//! Tests the contract instead of the code. Verus says whether the code does what the contract
+//! asks; this helps you see whether the contract asks for enough.
+
+use anyhow::Result;
+use serde::Serialize;
+
+use crate::cache::Cache;
+use crate::contract::Piece;
+use crate::mutants::{self, Mutant};
+use crate::parallel::spread;
+use crate::project::{Project, Selection};
+use crate::proposal::Proposal;
+use crate::verus::{Failure, Verdict, Verus};
+
+#[derive(Debug, Default, Serialize)]
+pub struct Exam {
+    pub piece: String,
+    pub defect: Option<Defect>,
+    /// Bodies that do nothing and still satisfy it.
+    pub lazy: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutants: Option<Mutants>,
+}
+
+/// Why a contract is useless, whatever code it is given.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Defect {
+    /// Verus cannot read it.
+    DoesNotCompile(Vec<Failure>),
+    /// No input satisfies the `requires`, so any code at all would be proved.
+    Contradictory,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Mutants {
+    pub rejected: usize,
+    /// Not valid Rust, or not decided in time: they count neither for nor against.
+    pub uncounted: usize,
+    pub survivors: Vec<String>,
+}
+
+pub struct Bench<'a> {
+    pub project: &'a Project,
+    pub verus: &'a Verus,
+    pub cache: &'a Cache,
+    pub jobs: usize,
+}
+
+const LAZY: &[&str] = &[
+    "",
+    "0",
+    "false",
+    "true",
+    "None",
+    "Some(0)",
+    "Vec::new()",
+    "String::new()",
+];
+
+impl Bench<'_> {
+    pub fn examine(&self, piece: &Piece, sel: &Selection, max_mutants: usize) -> Result<Exam> {
+        let mut exam = Exam {
+            piece: piece.name.clone(),
+            ..Exam::default()
+        };
+        exam.defect = self.defect(piece, sel)?;
+        if exam.defect.is_some() {
+            return Ok(exam);
+        }
+        let mut lazy: Vec<String> = LAZY.iter().map(|f| f.to_string()).collect();
+        for p in piece.parameters() {
+            lazy.push(p.clone());
+            lazy.push(format!("*{p}"));
+        }
+        let passing = spread(&lazy, self.jobs, |f| self.passes(piece, sel, f))?;
+        exam.lazy = lazy
+            .into_iter()
+            .zip(passing)
+            .filter(|(_, passes)| *passes)
+            .map(|(f, _)| if f.is_empty() { "(nothing)".into() } else { f })
+            .collect();
+        if let Some(proposal) = sel.get(piece.name.as_str())
+            && max_mutants > 0
+        {
+            exam.mutants = Some(self.mutate(piece, proposal, sel, max_mutants)?);
+        }
+        Ok(exam)
+    }
+
+    /// `unreached` fits any type and requires `false`. So if this does not compile, the problem is
+    /// in the contract, and if it passes, the `requires` can never be met.
+    pub fn defect(&self, piece: &Piece, sel: &Selection) -> Result<Option<Defect>> {
+        Ok(
+            match self.attempt_body(piece, sel, "vstd::pervasive::unreached()")? {
+                Verdict::Proved { .. } => Some(Defect::Contradictory),
+                Verdict::Rejected {
+                    compiles: false,
+                    errors,
+                } => Some(Defect::DoesNotCompile(errors)),
+                _ => None,
+            },
+        )
+    }
+
+    fn passes(&self, piece: &Piece, sel: &Selection, body: &str) -> Result<bool> {
+        Ok(matches!(
+            self.attempt_body(piece, sel, body)?,
+            Verdict::Proved { .. }
+        ))
+    }
+
+    fn attempt_body(&self, piece: &Piece, sel: &Selection, body: &str) -> Result<Verdict> {
+        let proposal = Proposal {
+            helpers: String::new(),
+            body: body.to_string(),
+        };
+        let assembled = self.project.assemble_for(piece, &proposal, sel);
+        Ok(self.cache.verify(self.verus, &assembled)?.0)
+    }
+
+    fn mutate(
+        &self,
+        piece: &Piece,
+        proposal: &Proposal,
+        sel: &Selection,
+        max_mutants: usize,
+    ) -> Result<Mutants> {
+        let all = mutants::mutate(proposal)?;
+        // If there are too many, take evenly spaced ones, always the same, across all the code.
+        let step = all.len().div_ceil(max_mutants).max(1);
+        let sampled: Vec<&Mutant> = all.iter().step_by(step).collect();
+        let verdicts = spread(&sampled, self.jobs, |m| {
+            let assembled = self.project.assemble_for(piece, &m.proposal, sel);
+            Ok(self.cache.verify(self.verus, &assembled)?.0)
+        })?;
+        let mut tally = Mutants::default();
+        for (m, v) in sampled.iter().zip(verdicts) {
+            match v {
+                Verdict::Proved { .. } => {
+                    tally.survivors.push(format!("{}: {}", m.at, m.edit));
+                }
+                Verdict::Rejected { compiles: true, .. } => tally.rejected += 1,
+                _ => tally.uncounted += 1,
+            }
+        }
+        Ok(tally)
+    }
+}

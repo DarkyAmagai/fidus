@@ -1,49 +1,49 @@
-//! Memoria de lo que ya se demostró en esta máquina, para no repetirlo mientras se trabaja.
+//! Remembers what was already proved on this machine, so it is not repeated while you work.
 //!
-//! La clave resume todo lo que decide el resultado, así que un acierto dice lo mismo que diría
-//! Verus. Lo que no puede es defenderse de alguien que escriba en la carpeta: por eso `generar`
-//! y `comprobar` nunca la leen.
+//! The key covers everything that decides the result, so a hit says what Verus would say. It
+//! cannot defend itself against someone who writes to the folder, which is why `generate` and
+//! `gate` never read it.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::contrato::{Armado, huella};
-use crate::verus::{Veredicto, Verus};
+use crate::contract::{Assembled, fingerprint};
+use crate::verus::{Verdict, Verus};
 
 pub struct Cache {
-    carpeta: PathBuf,
+    folder: PathBuf,
     base: String,
 }
 
 impl Cache {
-    pub fn abrir(raiz: &Path, verus: &Verus) -> Result<Self> {
-        let carpeta = raiz.join("target/fidus");
-        std::fs::create_dir_all(&carpeta)
-            .with_context(|| format!("no pude crear {}", carpeta.display()))?;
+    pub fn open(root: &Path, verus: &Verus) -> Result<Self> {
+        let folder = root.join("target/fidus");
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("could not create {}", folder.display()))?;
         Ok(Self {
-            carpeta,
-            base: verus.huella()?,
+            folder,
+            base: verus.fingerprint()?,
         })
     }
 
-    /// Solo recuerda éxitos: un rechazo o un tiempo agotado siempre se vuelve a intentar.
-    pub fn verificar(&self, verus: &Verus, armado: &Armado) -> Result<(Veredicto, bool)> {
-        let clave = huella(&format!("{}\0{}", self.base, armado.texto));
-        let ruta = self.carpeta.join(&clave);
-        if let Some(funciones) = std::fs::read_to_string(&ruta)
+    /// Only remembers successes: a rejection or a timeout is always tried again.
+    pub fn verify(&self, verus: &Verus, assembled: &Assembled) -> Result<(Verdict, bool)> {
+        let key = fingerprint(&format!("{}\0{}", self.base, assembled.text));
+        let path = self.folder.join(&key);
+        if let Some(functions) = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| t.trim().parse().ok())
         {
-            return Ok((Veredicto::Demostrado { funciones }, true));
+            return Ok((Verdict::Proved { functions }, true));
         }
-        let veredicto = verus.verificar(armado)?;
-        if let Veredicto::Demostrado { funciones } = veredicto {
-            // Escribir aparte y renombrar evita dejar una entrada a medias.
-            let temporal = tempfile::NamedTempFile::new_in(&self.carpeta)?;
-            std::fs::write(temporal.path(), funciones.to_string())?;
-            temporal.persist(&ruta)?;
+        let verdict = verus.verify(assembled)?;
+        if let Verdict::Proved { functions } = verdict {
+            // Writing elsewhere and renaming never leaves a half-written entry.
+            let temp = tempfile::NamedTempFile::new_in(&self.folder)?;
+            std::fs::write(temp.path(), functions.to_string())?;
+            temp.persist(&path)?;
         }
-        Ok((veredicto, false))
+        Ok((verdict, false))
     }
 }

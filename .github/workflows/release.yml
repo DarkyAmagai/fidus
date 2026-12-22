@@ -1,0 +1,137 @@
+name: Release
+
+# On a tag: builds the binaries, publishes them and installs them again from the outside, on every
+# platform. On a pull request that touches how fidus is installed: everything except publishing.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [install.sh, action.yml, Dockerfile, .dockerignore, flake.nix, flake.lock, .github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { runner: macos-15, target: aarch64-apple-darwin }
+          - { runner: macos-15-intel, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: fidus
+        uses: ./
+        with:
+          config: examples/fidus.toml
+      - run: cargo test --locked --release
+        env:
+          VERUS: ${{ steps.fidus.outputs.verus }}
+      - name: Package
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add "$TARGET"
+          cargo build --locked --release -p cargo-fidus --target "$TARGET"
+          name="$(sed -n 's/^VERSION=/cargo-fidus-v/p' install.sh)-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/cargo-fidus" LICENSE-MIT LICENSE-APACHE README.md "$name"
+          "$name/cargo-fidus" --version
+          tar -czf "$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: cargo-fidus-*.tar.gz
+          if-no-files-found: error
+
+  nix:
+    if: ${{ !github.event.repository.private }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix profile install . # builds it and runs its tests
+      - run: cargo-fidus --config examples/fidus.toml gate
+
+  docker:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t fidus .
+      - run: docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/examples:/work" fidus gate
+
+  publish:
+    needs: [build, nix, docker]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -qx "VERSION=${GITHUB_REF_NAME#v}" install.sh
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          # The section of this version in the changelog.
+          awk -v v="## ${GITHUB_REF_NAME#v}," 'index($0, "## ") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "fidus ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*
+
+  # Installs what was just published, the way the README says.
+  installed:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: src
+      - name: Script
+        run: |
+          curl -sSfL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/install.sh" | sh
+          cargo fidus --config src/examples/fidus.toml gate
+          cp -r ~/.local/share/fidus/verus verus
+          sh src/install.sh --uninstall
+          ! cargo fidus --version
+      - name: cargo binstall
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall --no-confirm --disable-strategies compile --git "https://github.com/$GITHUB_REPOSITORY" cargo-fidus
+          VERUS="$PWD/verus/verus" cargo fidus --config src/examples/fidus.toml gate

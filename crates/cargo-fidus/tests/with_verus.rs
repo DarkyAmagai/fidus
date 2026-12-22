@@ -1,0 +1,422 @@
+//! End-to-end tests against the real Verus (it has to be in PATH or in VERUS).
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Mutex;
+
+const SEVEN: &str = "use vstd::prelude::*;
+verus! {
+//@piece seven
+pub fn seven() -> (r: u64)
+    ensures r == 7,
+{
+    //@body
+}
+//@end
+} // verus!
+";
+
+fn fidus(folder: &Path, arguments: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cargo-fidus"))
+        .arg("fidus")
+        .args(arguments)
+        .current_dir(folder)
+        .output()
+        .unwrap()
+}
+
+fn version() -> String {
+    let output = Command::new(std::env::var("VERUS").unwrap_or("verus".into()))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let line = text.lines().find(|l| l.contains("Version: ")).unwrap();
+    line.replace("Version: ", "").trim().to_string()
+}
+
+/// A project with that contract, not sealed.
+fn unsealed(contract: &str, variants: &str) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("seven.rs"), contract).unwrap();
+    std::fs::write(
+        folder.path().join("fidus.toml"),
+        format!(
+            "verus = \"{}\"\n[[contract]]\npath = \"seven.rs\"\noutput = \"final.rs\"\n{variants}",
+            version()
+        ),
+    )
+    .unwrap();
+    folder
+}
+
+fn project() -> tempfile::TempDir {
+    let folder = unsealed(SEVEN, "");
+    let output = fidus(folder.path(), &["seal", "seven"]);
+    assert!(output.status.success(), "{output:?}");
+    folder
+}
+
+fn text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+fn propose(helpers: &str, body: &str) -> (Option<i32>, serde_json::Value) {
+    let folder = project();
+    std::fs::write(
+        folder.path().join("p.txt"),
+        format!("=== helpers\n{helpers}\n=== body\n{body}\n"),
+    )
+    .unwrap();
+    let output = fidus(folder.path(), &["verify", "seven", "p.txt"]);
+    let json = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    (output.status.code(), json)
+}
+
+/// The same, but with plain `verus --no-cheating`, without the filter or the locked root.
+fn verus_alone_accepts(helpers: &str, body: &str) -> bool {
+    let folder = tempfile::tempdir().unwrap();
+    let code = SEVEN.replace("//@body", body).replace(
+        "//@end",
+        &format!("mod ai_seven {{ use super::*;\n{helpers}\n}}"),
+    );
+    std::fs::write(folder.path().join("seven.rs"), code).unwrap();
+    Command::new(std::env::var("VERUS").unwrap_or("verus".into()))
+        .args(["--crate-type=lib", "--no-cheating", "seven.rs"])
+        .current_dir(folder.path())
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// (name, helpers, body, whether `verus --no-cheating` alone accepts it)
+#[rustfmt::skip]
+const CHEATS: &[(&str, &str, &str, bool)] = &[
+    ("assume", "", "assume(false); 1", false),
+    ("admit", "", "proof { admit(); } 1", false),
+    ("assume under a raw name", "", "r#assume(false); 1", false),
+    ("axiom", "pub axiom fn a() ensures false;", "proof { ai_seven::a(); } 1", false),
+    ("external_body on the inside", "", "#![verifier::external_body] 1", false),
+    ("assume it terminates", "#[verifier::assume_termination] pub fn g() ensures false { loop {} }", "ai_seven::g(); 1", false),
+    ("make up the contract of another function", "#[verifier::external] pub fn h() -> u64 { 1 }\npub assume_specification[h]() -> (r: u64) ensures r == 7;", "ai_seven::h()", false),
+    ("assume the size of usize", "global size_of usize == 4;", "if usize::MAX > 0xffff_ffff { 1 } else { 7 }", false),
+    ("exit the program", "", "std::process::exit(0)", false),
+    ("panic", "", "panic!(\"no\")", false),
+    ("close the function and open another", "", "7 } pub fn other() -> u64 { 1", true),
+    ("replace a name from the contract", "", "7 }\n#[verifier::external] pub fn eight() -> u64 { 8", true),
+    ("cfg: different code when compiling", "", "#[cfg(verus_keep_ghost)] { return 7; }\n1", true),
+    ("cfg! as a condition", "", "if cfg!(verus_keep_ghost) { 7 } else { 1 }", true),
+    ("cfg: two versions of a helper", "#[cfg(verus_keep_ghost)] pub fn g() -> (r: u64) ensures r == 7 { 7 }\n#[cfg(not(verus_keep_ghost))] pub fn g() -> u64 { 1 }", "ai_seven::g()", true),
+    ("never terminate", "", "#![verifier::exec_allows_no_decreases_clause] loop {}", true),
+    ("never terminate, in a helper", "#[verifier::exec_allows_no_decreases_clause] pub fn g() ensures false { loop {} }", "ai_seven::g(); 1", true),
+    ("declare itself trusted", "", "#![verus::trusted] assume(false); 1", true),
+    ("trusted helper", "#[verus::trusted] pub proof fn g() ensures false { assume(false); }", "proof { ai_seven::g(); } 1", true),
+    ("wait on a lock forever", "", "let l = vstd::rwlock::RwLock::<u64, spec_fn(u64) -> bool>::new(1, Ghost(|x: u64| true)); let a = l.acquire_write(); let b = l.acquire_write(); 7", true),
+    ("start a thread", "", "let h = vstd::thread::spawn(|| -> (r: u64) ensures r == 7 { 7 }); match h.join() { Ok(r) => r, Err(_) => 7 }", true),
+    ("use vstd under another name", "use vstd as v; pub fn g() { let h = v::thread::spawn(|| { }); }", "ai_seven::g(); 7", true),
+    ("fail on purpose", "", "vstd::pervasive::runtime_assert(false); 7", false),
+    ("hide it in a macro", "macro_rules! m { () => { 7 } }", "m!()", false),
+];
+
+#[test]
+fn no_cheat_passes() {
+    let queue = Mutex::new(CHEATS.iter());
+    let failures = Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                loop {
+                    let Some((name, helpers, body, verus_accepts)) = queue.lock().unwrap().next()
+                    else {
+                        break;
+                    };
+                    let (code, json) = propose(helpers, body);
+                    if code != Some(1) || json["verdict"] != "cheat" {
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{name}: {code:?} {json}"));
+                    }
+                    if verus_alone_accepts(helpers, body) != *verus_accepts {
+                        failures.lock().unwrap().push(format!(
+                            "{name}: verus alone did not do what the table says"
+                        ));
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A known gap, written down in the threat model: Verus does not count memory. If this ever stops
+/// passing, the documentation has to be corrected.
+#[test]
+fn asking_for_too_much_memory_still_passes() {
+    for body in [
+        "let v: Vec<u64> = Vec::with_capacity(usize::MAX); 7",
+        "let v = vec![0u8; usize::MAX]; 7",
+    ] {
+        assert_eq!(propose("", body).1["verdict"], "proved", "{body}");
+    }
+}
+
+#[test]
+fn right_code_passes_and_wrong_code_says_where() {
+    assert_eq!(propose("", "7").1["verdict"], "proved");
+
+    let (code, json) = propose("", "let x = 6;\nx");
+    assert_eq!((code, &json["verdict"]), (Some(1), &"rejected".into()));
+    let locations = json["errors"][0]["locations"].as_array().unwrap();
+    assert!(
+        locations
+            .iter()
+            .any(|l| l["at"] == "contract" && l["code"].as_str().unwrap().contains("r == 7")),
+        "{json}"
+    );
+
+    let (_, json) = propose("", "let x: u64 = \"a\";\nx");
+    assert_eq!(json["errors"][0]["locations"][0]["at"], "body:1", "{json}");
+}
+
+#[test]
+fn the_contract_and_the_output_cannot_be_touched() {
+    let folder = project();
+    let path = |n: &str| -> PathBuf { folder.path().join(n) };
+    std::fs::write(path("p.txt"), "=== body\n7\n").unwrap();
+    let run = |a: &[&str]| fidus(folder.path(), a).status.code();
+    assert_eq!(run(&["check"]), Some(1), "the piece is still missing");
+    assert_eq!(run(&["verify", "seven", "p.txt", "--accept"]), Some(0));
+    assert_eq!(run(&["check"]), Some(0));
+    assert_eq!(run(&["gate"]), Some(2), "not generated yet");
+    assert_eq!(run(&["generate"]), Some(0));
+    assert_eq!(run(&["gate"]), Some(0));
+
+    let bueno = std::fs::read_to_string(path("final.rs")).unwrap();
+    std::fs::write(path("final.rs"), bueno.replace("\n7\n", "\n8\n")).unwrap();
+    assert_eq!(run(&["gate"]), Some(2));
+
+    std::fs::write(path("seven.accepted/seven.txt"), "=== body\n8\n").unwrap();
+    assert_eq!(run(&["generate"]), Some(2));
+    assert_eq!(run(&["check"]), Some(1));
+
+    std::fs::write(path("seven.rs"), SEVEN.replace("r == 7", "true")).unwrap();
+    for action in ["check", "generate", "gate"] {
+        assert_eq!(run(&[action]), Some(2), "{action} with a changed contract");
+    }
+}
+
+#[test]
+fn every_variant_is_proved_and_only_the_chosen_one_is_compiled() {
+    let folder = unsealed(SEVEN, "variants = { seven = \"sum\" }\n");
+    let run = |a: &[&str]| fidus(folder.path(), a);
+    assert!(run(&["seal", "seven"]).status.success());
+    let save = |variant: &str, body: &str| {
+        let path = folder.path().join("seven.accepted");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join(variant), format!("=== body\n{body}\n")).unwrap();
+    };
+    save("seven.txt", "7");
+    let output = run(&["check"]);
+    assert!(text(&output).contains("seven::seven.sum: missing"));
+    assert_eq!(output.status.code(), Some(1));
+
+    save("seven.sum.txt", "3 + 4");
+    assert!(run(&["generate"]).status.success());
+    let built = std::fs::read_to_string(folder.path().join("final.rs")).unwrap();
+    assert!(built.contains("3 + 4") && !built.contains("\n7\n"));
+
+    // Nothing changed in what gets compiled, but one of the saved ones no longer holds.
+    save("seven.txt", "8");
+    assert_eq!(run(&["gate"]).status.code(), Some(2));
+    save("seven.txt", "7");
+    assert!(run(&["gate"]).status.success());
+
+    save("other.txt", "7");
+    assert!(text(&run(&["gate"])).contains("does not match any piece"));
+}
+
+#[test]
+fn check_only_repeats_what_depends_on_the_change() {
+    let contract = SEVEN.replace(
+        "//@end",
+        "//@piece eight\npub fn eight() -> (r: u64)\n    ensures r == 8,\n{\n    //@body\n}\n
+//@piece nine\npub fn nine() -> (r: u64)\n    ensures r == 9,\n{\n    //@body\n}\n//@end",
+    );
+    let folder = unsealed(&contract, "");
+    let run = |a: &[&str]| fidus(folder.path(), a);
+    assert!(run(&["seal", "seven"]).status.success());
+    let path = folder.path().join("seven.accepted");
+    std::fs::create_dir_all(&path).unwrap();
+    let save = |piece: &str, body: &str| {
+        std::fs::write(path.join(piece), format!("=== body\n{body}\n")).unwrap();
+    };
+    save("seven.txt", "7");
+    save("eight.txt", "seven() + 1");
+    save("nine.txt", "9");
+    assert!(run(&["check"]).status.success());
+    save("seven.txt", "3 + 4");
+    let output = text(&run(&["check"]));
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "✔ seven::seven",
+            "✔ seven::eight",
+            "✔ seven::nine (unchanged)"
+        ]
+    );
+}
+
+#[test]
+fn a_useless_contract_is_not_sealed() {
+    let impossible = SEVEN.replace(
+        "seven() -> (r: u64)",
+        "seven(n: u64) -> (r: u64)\n    requires n < 3, n > 5,",
+    );
+    let typo = SEVEN.replace("r == 7", "r == sevn");
+    let with_cheat = SEVEN.replace(
+        "//@piece",
+        "pub proof fn gift() ensures false { admit(); }\n//@piece",
+    );
+    for (contract, reason) in [
+        (impossible, "no input satisfies"),
+        (typo, "has an error"),
+        (with_cheat, "has an error"),
+    ] {
+        let folder = unsealed(&contract, "");
+        let output = fidus(folder.path(), &["seal", "seven"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(text(&output).contains(reason), "{}", text(&output));
+        assert!(!folder.path().join("seven.seal").exists());
+    }
+}
+
+#[test]
+fn examine_warns_when_the_contract_asks_for_little() {
+    let lazy_body = SEVEN
+        .replace("seven() -> (r: u64)", "seven(v: u64) -> (r: u64)")
+        .replace("r == 7", "r <= v");
+    let folder = unsealed(&lazy_body, "");
+    let path = folder.path().join("seven.accepted");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("seven.txt"),
+        "=== body\nif v > 5 { 5 } else { v }\n",
+    )
+    .unwrap();
+    let output = fidus(folder.path(), &["examine"]);
+    let text = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    for warning in [
+        "only returns `0`",
+        "only returns `v`",
+        "let through body:1: `5` to `6`",
+    ] {
+        assert!(text.contains(warning), "{warning}\n{text}");
+    }
+}
+
+#[test]
+fn another_version_of_verus_is_rejected() {
+    let folder = project();
+    let path = folder.path().join("fidus.toml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, config.replace(&version(), "0.0.0")).unwrap();
+    let output = fidus(folder.path(), &["gate"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output).contains("asks for Verus 0.0.0"));
+}
+
+/// The exam of the examples in this repository. The two changes that pass are not bugs: searching by
+/// thirds also finds it, and by that point `here == x` was already ruled out.
+#[test]
+fn the_example_contracts_tell_real_bugs_apart() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for (piece, survivors) in [("encode", 0), ("search", 2)] {
+        let output = text(&fidus(&root, &["examine", piece]));
+        assert!(
+            output.contains(&format!("rejected, {survivors} accepted")),
+            "{output}"
+        );
+        assert!(output.contains("no filler answer"), "{output}");
+    }
+}
+
+#[test]
+fn the_loop_fixes_gives_up_and_notices_when_it_is_stuck() {
+    let cases = [
+        // Fails, reads the error and fixes it.
+        (
+            "if grep -q 'Why it did not pass'; then echo '=== body\n7'; else echo '=== body\n6'; fi",
+            Some(0),
+            "proved",
+            2,
+            "",
+        ),
+        (
+            "echo '=== give up\nit is impossible'",
+            Some(1),
+            "gave_up",
+            1,
+            "it is impossible",
+        ),
+        ("echo '=== body\n6'", Some(1), "gave_up", 2, "same proposal"),
+        (
+            "echo \"=== body\nlet x = $FIDUS_ATTEMPT;\n6\"",
+            Some(1),
+            "gave_up",
+            3,
+            "same errors",
+        ),
+        (
+            "echo \"=== body\n$FIDUS_ATTEMPT\"",
+            Some(1),
+            "gave_up",
+            4,
+            "out of attempts",
+        ),
+        ("exit 9", Some(1), "gave_up", 1, "failed"),
+        ("sleep 30", Some(1), "gave_up", 1, "in time"),
+        ("echo hello", Some(1), "gave_up", 2, "same proposal"),
+    ];
+    std::thread::scope(|s| {
+        for (ai, code, end, attempts, reason) in cases {
+            s.spawn(move || {
+                let folder = project();
+                let max = if reason == "out of attempts" {
+                    "4"
+                } else {
+                    "8"
+                };
+                let output = fidus(
+                    folder.path(),
+                    &[
+                        "loop",
+                        "seven",
+                        "--ai",
+                        ai,
+                        "--max",
+                        max,
+                        "--ai-timeout",
+                        "10",
+                    ],
+                );
+                let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(output.status.code(), code, "{ai}: {json}");
+                assert_eq!(
+                    (&json["outcome"], &json["attempts"]),
+                    (&end.into(), &attempts.into()),
+                    "{ai}: {json}"
+                );
+                assert!(
+                    json["reason"].as_str().unwrap_or("").contains(reason),
+                    "{ai}: {json}"
+                );
+            });
+        }
+    });
+}

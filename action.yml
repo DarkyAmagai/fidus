@@ -1,0 +1,28 @@
+name: fidus gate
+description: Prove every contract again from scratch, and fail if a generated file is not what was proved.
+branding:
+  icon: lock
+  color: red
+inputs:
+  config:
+    description: Path to fidus.toml
+    default: fidus.toml
+outputs:
+  verus:
+    description: Path to the Verus that was installed
+    value: ${{ steps.install.outputs.verus }}
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: sh
+      env:
+        FIDUS_HOME: ${{ runner.temp }}/fidus
+      # Built from the commit you pinned, not from a downloaded binary.
+      run: |
+        sh "$GITHUB_ACTION_PATH/install.sh" --source "$GITHUB_ACTION_PATH"
+        echo "verus=$FIDUS_HOME/verus/verus" >> "$GITHUB_OUTPUT"
+    - shell: sh
+      env:
+        CONFIG: ${{ inputs.config }}
+      run: cargo fidus --config "$CONFIG" gate

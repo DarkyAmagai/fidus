@@ -1,0 +1,13 @@
+[package]
+name = "fidus-examples"
+description = "Code from an AI that got in only after it was proved"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+# The same version that ships with the Verus release pinned in fidus.toml.
+vstd = "=0.0.0-2026-12-20-0236"

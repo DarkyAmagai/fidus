@@ -1,0 +1,11 @@
+# The Verus that proves it. Any other version is rejected, because it is part of what you trust.
+verus = "0.2026.12.20.7c69201"
+
+[[contract]]
+path = "contracts/sorting.rs"
+output = "src/sorting.rs"
+variants = { sort = "merge" }
+
+[[contract]]
+path = "contracts/varint.rs"
+output = "src/varint.rs"

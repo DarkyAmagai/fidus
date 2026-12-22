@@ -1,4 +1,4 @@
-//! Corre Verus sobre el archivo armado y traduce su respuesta a algo que una IA pueda usar.
+//! Runs Verus on the assembled file and turns its answer into something an AI can use.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -11,79 +11,79 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::contrato::Armado;
-use crate::proceso::{self, Salida};
-use crate::propuesta::Trampa;
+use crate::contract::Assembled;
+use crate::process::{self, Output};
+use crate::proposal::Cheat;
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "resultado", rename_all = "snake_case")]
-pub enum Veredicto {
-    /// Verus demostró todo, sin suposiciones.
-    Demostrado { funciones: u64 },
-    /// El código no cumple, no compila, o la prueba está incompleta.
-    Rechazado {
-        /// `true` si es Rust válido y lo que falla es la demostración.
-        compila: bool,
-        errores: Vec<Falla>,
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Verdict {
+    /// Verus proved everything, with no assumptions.
+    Proved { functions: u64 },
+    /// The code is wrong, does not compile, or its proof is incomplete.
+    Rejected {
+        /// `true` if it is valid Rust and what fails is the proof.
+        compiles: bool,
+        errors: Vec<Failure>,
     },
-    /// La propuesta usa algo que permitiría saltarse la prueba. No se llegó a correr Verus.
-    Trampa { errores: Vec<Trampa> },
-    /// Verus no acabó a tiempo.
-    SinTiempo { segundos: u64 },
+    /// The proposal uses something that could bypass the proof. Verus was not run.
+    Cheat { errors: Vec<Cheat> },
+    /// Verus did not finish in time.
+    TimedOut { seconds: u64 },
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct Falla {
-    pub mensaje: String,
-    pub lugares: Vec<Lugar>,
-    /// La condición que falló, partida: ✔ lo que sí se cumple, ✘ lo que no.
+pub struct Failure {
+    pub message: String,
+    pub locations: Vec<Location>,
+    /// The condition that failed, split up: ✔ what holds, ✘ what does not.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub partes: Vec<String>,
+    pub parts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub notas: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct Lugar {
-    /// "cuerpo:3", "auxiliares:1" o "contrato", que la IA no puede cambiar.
-    pub donde: String,
-    pub codigo: String,
+pub struct Location {
+    /// "body:3", "helpers:1" or "contract", which the AI cannot change.
+    pub at: String,
+    pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub nota: Option<String>,
+    pub note: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct Diagnostico {
+struct Diagnostic {
     message: String,
     level: String,
     #[serde(default)]
-    spans: Vec<Tramo>,
+    spans: Vec<Span>,
     #[serde(default)]
-    children: Vec<Diagnostico>,
+    children: Vec<Diagnostic>,
 }
 
 #[derive(Deserialize)]
-struct Tramo {
+struct Span {
     file_name: String,
     line_start: usize,
     label: Option<String>,
     #[serde(default)]
-    text: Vec<Linea>,
+    text: Vec<Line>,
 }
 
 #[derive(Deserialize)]
-struct Linea {
+struct Line {
     text: String,
 }
 
-/// El Verus con el que se trabaja y cuánto se le espera.
+/// The Verus in use and how long to wait for it.
 pub struct Verus {
-    programa: PathBuf,
+    program: PathBuf,
     pub version: String,
-    limite: Duration,
+    timeout: Duration,
 }
 
-const OPCIONES: &[&str] = &[
+const FLAGS: &[&str] = &[
     "--crate-type=lib",
     "--no-cheating",
     "--expand-errors",
@@ -92,159 +92,159 @@ const OPCIONES: &[&str] = &[
 ];
 
 impl Verus {
-    pub fn nuevo(limite: Duration) -> Result<Self> {
-        let pedido = std::env::var_os("VERUS").unwrap_or_else(|| "verus".into());
-        let programa = localizar(&pedido).with_context(|| {
+    pub fn new(timeout: Duration) -> Result<Self> {
+        let wanted = std::env::var_os("VERUS").unwrap_or_else(|| "verus".into());
+        let program = locate(&wanted).with_context(|| {
             format!(
-                "no encontré `{}`; ponlo en el PATH o su ruta en VERUS",
-                pedido.display()
+                "could not find `{}`; put it in PATH or set VERUS to its path",
+                wanted.display()
             )
         })?;
-        let salida = Command::new(&programa)
+        let output = Command::new(&program)
             .arg("--version")
             .output()
-            .with_context(|| format!("no pude correr `{}`", programa.display()))?;
-        let version = String::from_utf8_lossy(&salida.stdout)
+            .with_context(|| format!("could not run `{}`", program.display()))?;
+        let version = String::from_utf8_lossy(&output.stdout)
             .lines()
             .find_map(|l| l.trim().strip_prefix("Version: ").map(str::to_string))
             .with_context(|| {
                 format!(
-                    "`verus --version` no dijo su versión:\n{}",
-                    String::from_utf8_lossy(&salida.stderr)
+                    "`verus --version` did not print its version:\n{}",
+                    String::from_utf8_lossy(&output.stderr)
                 )
             })?;
         Ok(Self {
-            programa,
+            program,
             version,
-            limite,
+            timeout,
         })
     }
 
-    pub fn exigir(&self, version: &str) -> Result<()> {
+    pub fn require(&self, version: &str) -> Result<()> {
         ensure!(
             self.version == version,
-            "fidus.toml pide Verus {version} y aquí está el {}",
+            "fidus.toml asks for Verus {version} and this is {}",
             self.version
         );
         Ok(())
     }
 
-    /// Resume todo lo que decide un veredicto además del archivo: Verus con Z3 y vstd, byte por
-    /// byte, las opciones y este mismo programa.
-    pub fn huella(&self) -> Result<String> {
-        let mut suma = Sha256::new();
-        suma.update(OPCIONES.join("\0"));
-        let carpeta = self.programa.parent().context("verus no tiene carpeta")?;
-        let mut archivos: Vec<PathBuf> = std::fs::read_dir(carpeta)?
+    /// Covers everything that decides a verdict besides the file: Verus with Z3 and vstd, byte by
+    /// byte, the flags and this very program.
+    pub fn fingerprint(&self) -> Result<String> {
+        let mut hash = Sha256::new();
+        hash.update(FLAGS.join("\0"));
+        let folder = self.program.parent().context("verus has no folder")?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(folder)?
             .map(|a| a.map(|a| a.path()))
             .collect::<std::io::Result<_>>()?;
-        archivos.retain(|a| a.is_file());
-        archivos.push(std::env::current_exe()?);
-        archivos.sort();
-        for archivo in archivos {
-            suma.update(archivo.as_os_str().as_encoded_bytes());
-            suma.update([0]);
-            let mut parte = Sha256::new();
-            std::io::copy(&mut File::open(&archivo)?, &mut parte)?;
-            suma.update(parte.finalize());
+        files.retain(|a| a.is_file());
+        files.push(std::env::current_exe()?);
+        files.sort();
+        for file in files {
+            hash.update(file.as_os_str().as_encoded_bytes());
+            hash.update([0]);
+            let mut part = Sha256::new();
+            std::io::copy(&mut File::open(&file)?, &mut part)?;
+            hash.update(part.finalize());
         }
-        Ok(suma.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
     }
 
-    /// Verifica el archivo completo.
-    pub fn verificar(&self, armado: &Armado) -> Result<Veredicto> {
-        let carpeta = tempfile::tempdir()?;
-        std::fs::write(carpeta.path().join("nucleo.rs"), &armado.texto)?;
-        // `untrusted` en la raíz impide que algo de adentro se declare confiable.
+    /// Verifies the whole file.
+    pub fn verify(&self, assembled: &Assembled) -> Result<Verdict> {
+        let folder = tempfile::tempdir()?;
+        std::fs::write(folder.path().join("contract.rs"), &assembled.text)?;
+        // `untrusted` at the root keeps anything inside from declaring itself trusted.
         std::fs::write(
-            carpeta.path().join("raiz.rs"),
-            "#![cfg_attr(verus_keep_ghost, verus::untrusted)]\nmod nucleo;\n",
+            folder.path().join("root.rs"),
+            "#![cfg_attr(verus_keep_ghost, verus::untrusted)]\nmod contract;\n",
         )?;
-        let mut comando = Command::new(&self.programa);
-        comando
-            .args(OPCIONES)
-            .arg("raiz.rs")
-            .current_dir(carpeta.path());
-        let Some(Salida {
-            codigo,
+        let mut command = Command::new(&self.program);
+        command
+            .args(FLAGS)
+            .arg("root.rs")
+            .current_dir(folder.path());
+        let Some(Output {
+            code,
             stdout,
             stderr,
-        }) = proceso::correr(comando, "", self.limite)?
+        }) = process::run(command, "", self.timeout)?
         else {
-            return Ok(Veredicto::SinTiempo {
-                segundos: self.limite.as_secs(),
+            return Ok(Verdict::TimedOut {
+                seconds: self.timeout.as_secs(),
             });
         };
 
-        let errores = leer_fallas(&stderr, armado);
-        let informe: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();
-        let resumen = &informe["verification-results"];
-        let limpio = codigo == Some(0)
-            && resumen["success"] == true
-            && resumen["errors"] == 0
-            && resumen["encountered-error"] == false
-            && resumen["is-verifying-entire-crate"] == true;
-        if !limpio {
+        let errors = read_failures(&stderr, assembled);
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();
+        let summary = &report["verification-results"];
+        let clean = code == Some(0)
+            && summary["success"] == true
+            && summary["errors"] == 0
+            && summary["encountered-error"] == false
+            && summary["is-verifying-entire-crate"] == true;
+        if !clean {
             ensure!(
-                !errores.is_empty(),
-                "Verus falló sin explicar por qué:\n{stderr}\n{stdout}"
+                !errors.is_empty(),
+                "Verus failed without saying why:\n{stderr}\n{stdout}"
             );
-            // Si contó errores de demostración, el código compiló y lo que falla es la prueba.
-            let compila = resumen["errors"].as_u64().is_some_and(|n| n > 0);
-            return Ok(Veredicto::Rechazado { compila, errores });
+            // If it counted proof errors, the code compiled and what fails is the proof.
+            let compiles = summary["errors"].as_u64().is_some_and(|n| n > 0);
+            return Ok(Verdict::Rejected { compiles, errors });
         }
         ensure!(
-            errores.is_empty(),
-            "Verus dijo que todo bien, pero también dio errores:\n{stderr}"
+            errors.is_empty(),
+            "Verus reported success but also printed errors:\n{stderr}"
         );
-        for pieza in &armado.piezas {
+        for piece in &assembled.pieces {
             ensure!(
-                informe["func-details"]
-                    .get(format!("raiz::nucleo::{pieza}"))
+                report["func-details"]
+                    .get(format!("root::contract::{piece}"))
                     .is_some(),
-                "Verus no revisó `{pieza}`"
+                "Verus did not check `{piece}`"
             );
         }
-        let funciones = resumen["verified"]
+        let functions = summary["verified"]
             .as_u64()
-            .context("Verus no dijo cuántas verificó")?;
-        Ok(Veredicto::Demostrado { funciones })
+            .context("Verus did not say how many it verified")?;
+        Ok(Verdict::Proved { functions })
     }
 }
 
-fn localizar(pedido: &OsStr) -> Option<PathBuf> {
-    let candidatos: Vec<PathBuf> = if Path::new(pedido).components().count() > 1 {
-        vec![pedido.into()]
+fn locate(wanted: &OsStr) -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = if Path::new(wanted).components().count() > 1 {
+        vec![wanted.into()]
     } else {
         std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|c| c.join(pedido))
+            .map(|c| c.join(wanted))
             .collect()
     };
-    // Se resuelven los enlaces para que la huella cubra la carpeta donde de verdad vive Verus.
-    candidatos
+    // Links are resolved so the fingerprint covers the folder where Verus really lives.
+    candidates
         .into_iter()
         .filter(|c| c.is_file())
         .find_map(|c| c.canonicalize().ok())
 }
 
-fn leer_fallas(stderr: &str, armado: &Armado) -> Vec<Falla> {
-    let mut fallas: Vec<Falla> = Vec::new();
+fn read_failures(stderr: &str, assembled: &Assembled) -> Vec<Failure> {
+    let mut failures: Vec<Failure> = Vec::new();
     for d in stderr
         .lines()
-        .filter_map(|l| serde_json::from_str::<Diagnostico>(l).ok())
+        .filter_map(|l| serde_json::from_str::<Diagnostic>(l).ok())
     {
         if d.level == "note" && d.message.starts_with("diagnostics via expansion") {
-            // Llega aparte, después del error que explica: dice qué parte sí y qué parte no.
-            if let Some(falla) = fallas.last_mut() {
-                falla.partes = d.message.lines().skip(1).map(str::to_string).collect();
-                falla.partes.retain(|l| !l.trim().is_empty());
+            // It arrives separately, after the error it explains: which part holds and which does not.
+            if let Some(failure) = failures.last_mut() {
+                failure.parts = d.message.lines().skip(1).map(str::to_string).collect();
+                failure.parts.retain(|l| !l.trim().is_empty());
             }
         } else if d.level == "error" && !d.message.starts_with("aborting due to") {
-            fallas.push(Falla {
-                mensaje: d.message,
-                lugares: d.spans.iter().map(|t| ubicar(t, armado)).collect(),
-                partes: Vec::new(),
-                notas: d
+            failures.push(Failure {
+                message: d.message,
+                locations: d.spans.iter().map(|t| locate_span(t, assembled)).collect(),
+                parts: Vec::new(),
+                notes: d
                     .children
                     .into_iter()
                     .map(|h| h.message)
@@ -253,25 +253,25 @@ fn leer_fallas(stderr: &str, armado: &Armado) -> Vec<Falla> {
             });
         }
     }
-    fallas
+    failures
 }
 
-fn ubicar(tramo: &Tramo, armado: &Armado) -> Lugar {
-    let en = |rango: &Range<usize>| rango.contains(&tramo.line_start);
-    let linea = |rango: &Range<usize>| tramo.line_start - rango.start + 1;
-    let donde = if Path::new(&tramo.file_name) != Path::new("nucleo.rs") {
-        "biblioteca".to_string()
-    } else if en(&armado.cuerpo) {
-        format!("cuerpo:{}", linea(&armado.cuerpo))
-    } else if en(&armado.auxiliares) {
-        format!("auxiliares:{}", linea(&armado.auxiliares))
+fn locate_span(span: &Span, assembled: &Assembled) -> Location {
+    let inside = |range: &Range<usize>| range.contains(&span.line_start);
+    let line = |range: &Range<usize>| span.line_start - range.start + 1;
+    let at = if Path::new(&span.file_name) != Path::new("contract.rs") {
+        "library".to_string()
+    } else if inside(&assembled.body) {
+        format!("body:{}", line(&assembled.body))
+    } else if inside(&assembled.helpers) {
+        format!("helpers:{}", line(&assembled.helpers))
     } else {
-        "contrato".to_string()
+        "contract".to_string()
     };
-    let codigo: Vec<&str> = tramo.text.iter().take(6).map(|l| l.text.trim()).collect();
-    Lugar {
-        donde,
-        codigo: codigo.join("\n"),
-        nota: tramo.label.clone(),
+    let code: Vec<&str> = span.text.iter().take(6).map(|l| l.text.trim()).collect();
+    Location {
+        at,
+        code: code.join("\n"),
+        note: span.label.clone(),
     }
 }

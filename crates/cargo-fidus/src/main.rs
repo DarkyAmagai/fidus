@@ -1,13 +1,13 @@
-mod bucle;
+mod ai_loop;
 mod cache;
 mod config;
-mod contrato;
-mod examinar;
-mod mutantes;
-mod paralelo;
-mod proceso;
-mod propuesta;
-mod proyecto;
+mod contract;
+mod examine;
+mod mutants;
+mod parallel;
+mod process;
+mod project;
+mod proposal;
 mod verus;
 
 use std::io::Read;
@@ -18,133 +18,133 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 
-use bucle::Fin;
+use ai_loop::Outcome;
 use cache::Cache;
-use config::{Blanco, Config};
-use contrato::Pieza;
-use examinar::{Defecto, Examen, Mesa};
-use paralelo::repartir;
-use propuesta::{Propuesta, Respuesta};
-use proyecto::{Proyecto, Seleccion, etiqueta};
-use verus::{Veredicto, Verus};
+use config::{Config, Target};
+use contract::Piece;
+use examine::{Bench, Defect, Exam};
+use parallel::spread;
+use project::{Project, Selection, label};
+use proposal::{Answer, Proposal};
+use verus::{Verdict, Verus};
 
-/// No da por bueno el código de una IA hasta que Verus demuestra que cumple su contrato.
+/// Accepts code from an AI only once Verus proves that it meets its contract.
 ///
-/// Sale con 0 si quedó demostrado, 1 si se rechazó o la IA se rindió, y 2 si algo falló.
+/// Exits with 0 if it was proved, 1 if it was rejected or the AI gave up, and 2 if something failed.
 #[derive(Parser)]
 #[command(name = "cargo fidus", bin_name = "cargo fidus", version)]
 struct Cli {
     #[arg(long, global = true, default_value = "fidus.toml")]
     config: PathBuf,
     #[command(subcommand)]
-    orden: Orden,
+    action: Action,
 }
 
 #[derive(Subcommand)]
-enum Orden {
-    /// Busca contratos imposibles o demasiado flojos, y errores que dejarían pasar.
-    Examinar {
-        /// `[contrato::]pieza`. Sin nada, todas.
-        pieza: Option<String>,
-        /// Cuántos errores a propósito probar en cada pieza ya demostrada.
+enum Action {
+    /// Look for impossible or lazy contracts, and for bugs they would let through.
+    Examine {
+        /// `[contract::]piece`. All of them if left out.
+        piece: Option<String>,
+        /// How many planted bugs to try on each proved piece.
         #[arg(long, default_value_t = 40)]
-        mutantes: usize,
+        mutants: usize,
         #[command(flatten)]
-        trabajo: Trabajo,
+        work: Work,
     },
-    /// Aprueba el contrato tal como está. Lo corre una persona, después de leerlo.
-    Sellar {
-        /// Nombre del contrato, sin carpeta ni extensión.
-        contrato: String,
+    /// Approve the contract as it stands. Run by a person, after reading it.
+    Seal {
+        /// Name of the contract, without folder or extension.
+        contract: String,
         #[command(flatten)]
-        trabajo: Trabajo,
+        work: Work,
     },
-    /// Muestra lo que recibiría la IA para una pieza.
-    Pedido {
-        /// `[contrato::]pieza[.variante]`
-        pieza: String,
+    /// Show what the AI would receive for a piece.
+    Prompt {
+        /// `[contract::]piece[.variant]`
+        piece: String,
         #[command(flatten)]
-        nota: Nota,
+        note: Note,
     },
-    /// Revisa una propuesta una sola vez y responde en JSON.
-    Verificar {
-        /// `[contrato::]pieza[.variante]`
-        pieza: String,
-        /// Archivo con la propuesta, o `-` para leerla de la entrada.
-        propuesta: PathBuf,
-        /// Si pasa, guárdala como aceptada.
+    /// Verify one proposal once and answer in JSON.
+    Verify {
+        /// `[contract::]piece[.variant]`
+        piece: String,
+        /// File with the proposal, or `-` to read it from standard input.
+        proposal: PathBuf,
+        /// If it passes, save it as accepted.
         #[arg(long)]
-        aceptar: bool,
+        accept: bool,
         #[command(flatten)]
-        limite: Limite,
+        timeout: Timeout,
     },
-    /// Pide a la IA, verifica y le devuelve los errores hasta que pase o se rinda.
-    Bucle {
-        /// `[contrato::]pieza[.variante]`
-        pieza: String,
-        /// Comando que lee el pedido por la entrada y escribe la propuesta en la salida.
+    /// Ask the AI, verify, and send the errors back until it passes or gives up.
+    Loop {
+        /// `[contract::]piece[.variant]`
+        piece: String,
+        /// Command that reads the prompt from standard input and writes the proposal to standard output.
         #[arg(long)]
-        ia: String,
+        ai: String,
         #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
         max: u32,
-        /// Segundos que se espera a la IA en cada intento.
+        /// Seconds to wait for the AI on each attempt.
         #[arg(long, default_value_t = 600)]
-        espera: u64,
-        /// Dónde anotar cada intento. Por defecto, `target/fidus-intentos.jsonl`.
+        ai_timeout: u64,
+        /// Where to log each attempt. Defaults to `target/fidus-attempts.jsonl`.
         #[arg(long)]
-        bitacora: Option<PathBuf>,
+        log: Option<PathBuf>,
         #[command(flatten)]
-        nota: Nota,
+        note: Note,
         #[command(flatten)]
-        limite: Limite,
+        timeout: Timeout,
     },
-    /// Revisa todas las piezas y variantes, solo lo que cambió. Para mientras trabajas.
-    Revisar {
+    /// Check every piece and variant, but only what changed. For while you work.
+    Check {
         #[command(flatten)]
-        trabajo: Trabajo,
+        work: Work,
     },
-    /// Demuestra todo desde cero y escribe los archivos que se compilan.
-    Generar {
+    /// Prove everything from scratch and write the files that get compiled.
+    Generate {
         #[command(flatten)]
-        trabajo: Trabajo,
+        work: Work,
     },
-    /// La compuerta para CI: demuestra todo desde cero y falla si un archivo no es lo demostrado.
-    Comprobar {
+    /// The gate for CI: prove everything from scratch and fail if a file is not what was proved.
+    Gate {
         #[command(flatten)]
-        trabajo: Trabajo,
+        work: Work,
     },
 }
 
 #[derive(Args)]
-struct Nota {
-    /// Algo más que decirle a la IA, por ejemplo qué algoritmo quieres. No cambia el contrato.
+struct Note {
+    /// Anything else to tell the AI, such as which algorithm you want. It does not change the contract.
     #[arg(long)]
-    nota: Option<String>,
+    note: Option<String>,
 }
 
 #[derive(Args)]
-struct Limite {
-    /// Segundos que puede tardar Verus.
+struct Timeout {
+    /// Seconds Verus may take.
     #[arg(long, default_value_t = 60)]
-    limite: u64,
+    timeout: u64,
 }
 
 #[derive(Args)]
-struct Trabajo {
-    /// Cuántos Verus a la vez.
-    #[arg(long, default_value_t = paralelo::hilos_por_defecto())]
-    hilos: usize,
+struct Work {
+    /// How many copies of Verus to run at once.
+    #[arg(long, default_value_t = parallel::default_jobs())]
+    jobs: usize,
     #[command(flatten)]
-    limite: Limite,
+    timeout: Timeout,
 }
 
 fn main() -> ExitCode {
-    // Cargo llama a `cargo-fidus fidus ...`.
-    let argumentos = std::env::args_os()
+    // Cargo calls `cargo-fidus fidus ...`.
+    let arguments = std::env::args_os()
         .enumerate()
         .filter(|(i, a)| !(*i == 1 && a == "fidus"))
         .map(|(_, a)| a);
-    match correr(&Cli::parse_from(argumentos)) {
+    match run(&Cli::parse_from(arguments)) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::from(1),
         Err(e) => {
@@ -154,318 +154,307 @@ fn main() -> ExitCode {
     }
 }
 
-fn abrir_verus(config: &Config, limite: &Limite) -> Result<Verus> {
-    let verus = Verus::nuevo(Duration::from_secs(limite.limite))?;
-    verus.exigir(&config.verus)?;
+fn open_verus(config: &Config, timeout: &Timeout) -> Result<Verus> {
+    let verus = Verus::new(Duration::from_secs(timeout.timeout))?;
+    verus.require(&config.verus)?;
     Ok(verus)
 }
 
-fn correr(cli: &Cli) -> Result<bool> {
-    let config = Config::leer(&cli.config)?;
-    match &cli.orden {
-        Orden::Examinar {
-            pieza,
-            mutantes,
-            trabajo,
-        } => examinar(&config, pieza.as_deref(), *mutantes, trabajo),
-        Orden::Sellar { contrato, trabajo } => {
-            let proyecto = config
-                .proyectos
+fn run(cli: &Cli) -> Result<bool> {
+    let config = Config::read(&cli.config)?;
+    match &cli.action {
+        Action::Examine {
+            piece,
+            mutants,
+            work,
+        } => examine(&config, piece.as_deref(), *mutants, work),
+        Action::Seal { contract, work } => {
+            let project = config
+                .projects
                 .iter()
-                .find(|p| p.nombre() == contrato)
-                .with_context(|| format!("fidus.toml no tiene el contrato `{contrato}`"))?;
-            sellar(&config, proyecto, trabajo)
+                .find(|p| p.name() == contract)
+                .with_context(|| format!("fidus.toml has no contract `{contract}`"))?;
+            seal(&config, project, work)
         }
-        Orden::Pedido { pieza, nota } => {
-            let Blanco {
-                proyecto, pieza, ..
-            } = config.blanco(pieza)?;
-            proyecto.contrato.exigir_sello()?;
-            let aceptadas = proyecto.aceptadas()?;
-            let sel = proyecto.seleccion(&aceptadas);
+        Action::Prompt { piece, note } => {
+            let Target { project, piece, .. } = config.target(piece)?;
+            project.contract.require_seal()?;
+            let accepted = project.accepted()?;
+            let sel = project.selection(&accepted);
             print!(
                 "{}",
-                bucle::pedido(&proyecto.contrato, pieza, &sel, nota.nota.as_deref())
+                ai_loop::prompt(&project.contract, piece, &sel, note.note.as_deref())
             );
             Ok(true)
         }
-        Orden::Verificar {
-            pieza,
-            propuesta,
-            aceptar,
-            limite,
+        Action::Verify {
+            piece,
+            proposal,
+            accept,
+            timeout,
         } => {
-            let Blanco {
-                proyecto,
-                pieza,
-                variante,
-            } = config.blanco(pieza)?;
-            proyecto.contrato.exigir_sello()?;
-            let verus = abrir_verus(&config, limite)?;
-            let Respuesta::Propuesta(propuesta) = Propuesta::leer(&leer(propuesta)?)? else {
-                bail!("la propuesta dice que se rinde");
+            let Target {
+                project,
+                piece,
+                variant,
+            } = config.target(piece)?;
+            project.contract.require_seal()?;
+            let verus = open_verus(&config, timeout)?;
+            let Answer::Proposal(proposal) = Proposal::read(&read(proposal)?)? else {
+                bail!("the proposal says it gives up");
             };
-            let aceptadas = proyecto.aceptadas()?;
-            let sel = proyecto.seleccion(&aceptadas);
-            let veredicto = proyecto.evaluar(&verus, pieza, &propuesta, &sel)?;
-            println!("{}", serde_json::to_string_pretty(&veredicto)?);
-            let pasa = matches!(veredicto, Veredicto::Demostrado { .. });
-            if pasa && *aceptar {
-                proyecto.guardar(pieza, &variante, &propuesta)?;
+            let accepted = project.accepted()?;
+            let sel = project.selection(&accepted);
+            let verdict = project.evaluate(&verus, piece, &proposal, &sel)?;
+            println!("{}", serde_json::to_string_pretty(&verdict)?);
+            let passes = matches!(verdict, Verdict::Proved { .. });
+            if passes && *accept {
+                project.save(piece, &variant, &proposal)?;
             }
-            Ok(pasa)
+            Ok(passes)
         }
-        Orden::Bucle {
-            pieza,
-            ia,
+        Action::Loop {
+            piece,
+            ai,
             max,
-            espera,
-            bitacora,
-            nota,
-            limite,
+            ai_timeout,
+            log,
+            note,
+            timeout,
         } => {
-            let Blanco {
-                proyecto,
-                pieza,
-                variante,
-            } = config.blanco(pieza)?;
-            proyecto.contrato.exigir_sello()?;
-            let verus = abrir_verus(&config, limite)?;
-            let aceptadas = proyecto.aceptadas()?;
-            let opciones = bucle::Opciones {
-                nombre: &etiqueta(&pieza.nombre, &variante),
-                ia,
-                nota: nota.nota.as_deref(),
-                maximo: *max,
-                limite_ia: Duration::from_secs(*espera),
-                bitacora: &bitacora
+            let Target {
+                project,
+                piece,
+                variant,
+            } = config.target(piece)?;
+            project.contract.require_seal()?;
+            let verus = open_verus(&config, timeout)?;
+            let accepted = project.accepted()?;
+            let options = ai_loop::Options {
+                name: &label(&piece.name, &variant),
+                ai,
+                note: note.note.as_deref(),
+                max_attempts: *max,
+                ai_timeout: Duration::from_secs(*ai_timeout),
+                log: &log
                     .clone()
-                    .unwrap_or_else(|| config.raiz.join("target/fidus-intentos.jsonl")),
+                    .unwrap_or_else(|| config.root.join("target/fidus-attempts.jsonl")),
             };
-            let sel = proyecto.seleccion(&aceptadas);
-            let fin = bucle::correr(proyecto, &verus, pieza, &sel, &opciones)?;
-            println!("{}", serde_json::to_string_pretty(&fin)?);
-            let Fin::Demostrado { propuesta, .. } = fin else {
+            let sel = project.selection(&accepted);
+            let end = ai_loop::run(project, &verus, piece, &sel, &options)?;
+            println!("{}", serde_json::to_string_pretty(&end)?);
+            let Outcome::Proved { proposal, .. } = end else {
                 return Ok(false);
             };
-            proyecto.guardar(pieza, &variante, &propuesta)?;
+            project.save(piece, &variant, &proposal)?;
             Ok(true)
         }
-        Orden::Revisar { trabajo } => revisar(&config, trabajo),
-        Orden::Generar { trabajo } => cerrar(&config, trabajo, |proyecto, armado| {
-            std::fs::write(&proyecto.salida, &armado.texto)
-                .with_context(|| format!("no pude escribir {}", proyecto.salida.display()))
+        Action::Check { work } => check(&config, work),
+        Action::Generate { work } => finish(&config, work, |project, assembled| {
+            std::fs::write(&project.output, &assembled.text)
+                .with_context(|| format!("could not write {}", project.output.display()))
         }),
-        Orden::Comprobar { trabajo } => cerrar(&config, trabajo, |proyecto, armado| {
-            proyecto.comparar(armado)
+        Action::Gate { work } => finish(&config, work, |project, assembled| {
+            project.compare(assembled)
         }),
     }
 }
 
-/// Solo se puede sellar un contrato que alguien podría cumplir.
-fn sellar(config: &Config, proyecto: &Proyecto, trabajo: &Trabajo) -> Result<bool> {
-    let verus = abrir_verus(config, &trabajo.limite)?;
-    let mesa = Mesa {
-        proyecto,
+/// Only a contract that something could satisfy can be sealed.
+fn seal(config: &Config, project: &Project, work: &Work) -> Result<bool> {
+    let verus = open_verus(config, &work.timeout)?;
+    let bench = Bench {
+        project,
         verus: &verus,
-        cache: &Cache::abrir(&config.raiz, &verus)?,
-        hilos: trabajo.hilos,
+        cache: &Cache::open(&config.root, &verus)?,
+        jobs: work.jobs,
     };
-    let piezas: Vec<&Pieza> = proyecto.contrato.piezas.iter().collect();
-    let sin_propuestas = Seleccion::new();
-    let defectos = repartir(&piezas, trabajo.hilos, |p| mesa.defecto(p, &sin_propuestas))?;
-    let mut sirve = true;
-    for (pieza, defecto) in piezas.iter().zip(defectos) {
-        if let Some(defecto) = defecto {
-            sirve = false;
-            println!("{}::{}", proyecto.nombre(), pieza.nombre);
-            contar_defecto(&defecto)?;
+    let pieces: Vec<&Piece> = project.contract.pieces.iter().collect();
+    let no_proposals = Selection::new();
+    let defects = spread(&pieces, work.jobs, |p| bench.defect(p, &no_proposals))?;
+    let mut ok = true;
+    for (piece, defect) in pieces.iter().zip(defects) {
+        if let Some(defect) = defect {
+            ok = false;
+            println!("{}::{}", project.name(), piece.name);
+            print_defect(&defect)?;
         }
     }
-    if sirve {
-        println!("sellado en {}", proyecto.contrato.sellar()?.display());
+    if ok {
+        println!("sealed in {}", project.contract.seal()?.display());
     } else {
-        println!("no se selló");
+        println!("not sealed");
     }
-    Ok(sirve)
+    Ok(ok)
 }
 
-fn revisar(config: &Config, trabajo: &Trabajo) -> Result<bool> {
-    let verus = abrir_verus(config, &trabajo.limite)?;
-    let cache = Cache::abrir(&config.raiz, &verus)?;
-    let mut todo_bien = true;
-    for proyecto in &config.proyectos {
-        proyecto.contrato.exigir_sello()?;
-        let aceptadas = proyecto.aceptadas()?;
-        let sel = proyecto.seleccion(&aceptadas);
-        let tareas = tareas(proyecto, &aceptadas);
-        let veredictos = repartir(&tareas, trabajo.hilos, |(pieza, _, propuesta)| {
-            let trampas = propuesta.trampas();
-            if !trampas.is_empty() {
-                return Ok((Veredicto::Trampa { errores: trampas }, false));
+fn check(config: &Config, work: &Work) -> Result<bool> {
+    let verus = open_verus(config, &work.timeout)?;
+    let cache = Cache::open(&config.root, &verus)?;
+    let mut all_good = true;
+    for project in &config.projects {
+        project.contract.require_seal()?;
+        let accepted = project.accepted()?;
+        let sel = project.selection(&accepted);
+        let selected = selected(project, &accepted);
+        let verdicts = spread(&selected, work.jobs, |(piece, _, proposal)| {
+            let cheats = proposal.cheats();
+            if !cheats.is_empty() {
+                return Ok((Verdict::Cheat { errors: cheats }, false));
             }
-            cache.verificar(&verus, &proyecto.armar_para(pieza, propuesta, &sel))
+            cache.verify(&verus, &project.assemble_for(piece, proposal, &sel))
         })?;
-        for ((pieza, variante, _), (veredicto, guardado)) in tareas.iter().zip(veredictos) {
-            let nombre = format!(
-                "{}::{}",
-                proyecto.nombre(),
-                etiqueta(&pieza.nombre, variante)
-            );
-            if matches!(veredicto, Veredicto::Demostrado { .. }) {
-                let origen = if guardado { " (sin cambios)" } else { "" };
-                println!("✔ {nombre}{origen}");
+        for ((piece, variant, _), (verdict, cached)) in selected.iter().zip(verdicts) {
+            let name = format!("{}::{}", project.name(), label(&piece.name, variant));
+            if matches!(verdict, Verdict::Proved { .. }) {
+                let origin = if cached { " (unchanged)" } else { "" };
+                println!("✔ {name}{origin}");
             } else {
-                todo_bien = false;
-                println!("✘ {nombre}\n{}", serde_json::to_string_pretty(&veredicto)?);
+                all_good = false;
+                println!("✘ {name}\n{}", serde_json::to_string_pretty(&verdict)?);
             }
         }
-        for pieza in &proyecto.contrato.piezas {
-            if !sel.contains_key(pieza.nombre.as_str()) {
-                todo_bien = false;
-                let falta = etiqueta(&pieza.nombre, proyecto.elegida(&pieza.nombre));
-                println!("✘ {}::{falta}: falta", proyecto.nombre());
+        for piece in &project.contract.pieces {
+            if !sel.contains_key(piece.name.as_str()) {
+                all_good = false;
+                let missing = label(&piece.name, project.chosen(&piece.name));
+                println!("✘ {}::{missing}: missing", project.name());
             }
         }
     }
-    Ok(todo_bien)
+    Ok(all_good)
 }
 
-fn tareas<'a>(
-    proyecto: &'a Proyecto,
-    aceptadas: &'a proyecto::Aceptadas,
-) -> Vec<(&'a Pieza, &'a str, &'a Propuesta)> {
-    proyecto
-        .contrato
-        .piezas
+fn selected<'a>(
+    project: &'a Project,
+    accepted: &'a project::Accepted,
+) -> Vec<(&'a Piece, &'a str, &'a Proposal)> {
+    project
+        .contract
+        .pieces
         .iter()
-        .flat_map(|pieza| {
-            aceptadas
-                .get(&pieza.nombre)
+        .flat_map(|piece| {
+            accepted
+                .get(&piece.name)
                 .into_iter()
                 .flatten()
-                .map(move |(variante, p)| (pieza, variante.as_str(), p))
+                .map(move |(variant, p)| (piece, variant.as_str(), p))
         })
         .collect()
 }
 
-/// Demuestra desde cero cada archivo final y las variantes que no se eligieron. No usa la caché.
-fn cerrar(
+/// Proves each final file and the variants that were not chosen from scratch. Never uses the cache.
+fn finish(
     config: &Config,
-    trabajo: &Trabajo,
-    terminar: impl Fn(&Proyecto, &contrato::Armado) -> Result<()>,
+    work: &Work,
+    finish_one: impl Fn(&Project, &contract::Assembled) -> Result<()>,
 ) -> Result<bool> {
-    let verus = abrir_verus(config, &trabajo.limite)?;
-    for proyecto in &config.proyectos {
-        proyecto.contrato.exigir_sello()?;
-        let aceptadas = proyecto.aceptadas()?;
-        let (armado, funciones) = proyecto
-            .armar_completo(&verus, &aceptadas)
-            .with_context(|| format!("contrato `{}`", proyecto.nombre()))?;
-        let sel = proyecto.seleccion(&aceptadas);
-        let mut otras = tareas(proyecto, &aceptadas);
-        otras.retain(|(pieza, variante, _)| *variante != proyecto.elegida(&pieza.nombre));
-        repartir(
-            &otras,
-            trabajo.hilos,
-            |(pieza, variante, propuesta)| match proyecto.evaluar(&verus, pieza, propuesta, &sel)? {
-                Veredicto::Demostrado { .. } => Ok(()),
-                otro => bail!(
-                    "la variante `{}` no pasa: {}",
-                    etiqueta(&pieza.nombre, variante),
-                    serde_json::to_string_pretty(&otro)?
+    let verus = open_verus(config, &work.timeout)?;
+    for project in &config.projects {
+        project.contract.require_seal()?;
+        let accepted = project.accepted()?;
+        let (assembled, functions) = project
+            .assemble_all(&verus, &accepted)
+            .with_context(|| format!("contract `{}`", project.name()))?;
+        let sel = project.selection(&accepted);
+        let mut others = selected(project, &accepted);
+        others.retain(|(piece, variant, _)| *variant != project.chosen(&piece.name));
+        spread(
+            &others,
+            work.jobs,
+            |(piece, variant, proposal)| match project.evaluate(&verus, piece, proposal, &sel)? {
+                Verdict::Proved { .. } => Ok(()),
+                other => bail!(
+                    "the variant `{}` does not pass: {}",
+                    label(&piece.name, variant),
+                    serde_json::to_string_pretty(&other)?
                 ),
             },
         )?;
-        terminar(proyecto, &armado)?;
+        finish_one(project, &assembled)?;
         println!(
-            "✔ {}: {funciones} demostraciones, 0 errores; además, {} variantes sin elegir",
-            proyecto.salida.display(),
-            otras.len()
+            "✔ {}: {functions} proofs, 0 errors; {} other variants proved",
+            project.output.display(),
+            others.len()
         );
     }
-    println!("Verus {}, sin axiomas propios", verus.version);
+    println!("Verus {}, no axioms added", verus.version);
     Ok(true)
 }
 
-fn examinar(
-    config: &Config,
-    pieza: Option<&str>,
-    mutantes: usize,
-    trabajo: &Trabajo,
-) -> Result<bool> {
-    let verus = abrir_verus(config, &trabajo.limite)?;
-    let cache = Cache::abrir(&config.raiz, &verus)?;
-    let blancos: Vec<(&Proyecto, &Pieza)> = match pieza {
+fn examine(config: &Config, piece: Option<&str>, mutants: usize, work: &Work) -> Result<bool> {
+    let verus = open_verus(config, &work.timeout)?;
+    let cache = Cache::open(&config.root, &verus)?;
+    let targets: Vec<(&Project, &Piece)> = match piece {
         Some(p) => {
-            let b = config.blanco(p)?;
-            vec![(b.proyecto, b.pieza)]
+            let b = config.target(p)?;
+            vec![(b.project, b.piece)]
         }
         None => config
-            .proyectos
+            .projects
             .iter()
-            .flat_map(|p| p.contrato.piezas.iter().map(move |z| (p, z)))
+            .flat_map(|p| p.contract.pieces.iter().map(move |z| (p, z)))
             .collect(),
     };
-    let mut posible = true;
-    for (proyecto, pieza) in blancos {
-        let aceptadas = proyecto.aceptadas()?;
-        let mesa = Mesa {
-            proyecto,
+    let mut possible = true;
+    for (project, piece) in targets {
+        let accepted = project.accepted()?;
+        let bench = Bench {
+            project,
             verus: &verus,
             cache: &cache,
-            hilos: trabajo.hilos,
+            jobs: work.jobs,
         };
-        let examen = mesa.examinar(pieza, &proyecto.seleccion(&aceptadas), mutantes)?;
-        posible &= examen.defecto.is_none();
-        contar(proyecto, &examen)?;
+        let exam = bench.examine(piece, &project.selection(&accepted), mutants)?;
+        possible &= exam.defect.is_none();
+        print_exam(project, &exam)?;
     }
-    Ok(posible)
+    Ok(possible)
 }
 
-fn contar_defecto(defecto: &Defecto) -> Result<()> {
-    match defecto {
-        Defecto::Contradictorio => println!(
-            "  ✘ ningún dato cumple el `requires`: así cualquier código quedaría demostrado"
-        ),
-        Defecto::NoCompila(errores) => println!(
-            "  ✘ el contrato tiene un error:\n{}",
-            serde_json::to_string_pretty(errores)?
+fn print_defect(defect: &Defect) -> Result<()> {
+    match defect {
+        Defect::Contradictory => {
+            println!("  ✘ no input satisfies the `requires`: any code at all would be proved")
+        }
+        Defect::DoesNotCompile(errors) => println!(
+            "  ✘ the contract has an error:\n{}",
+            serde_json::to_string_pretty(errors)?
         ),
     }
     Ok(())
 }
 
-fn contar(proyecto: &Proyecto, examen: &Examen) -> Result<()> {
-    println!("{}::{}", proyecto.nombre(), examen.pieza);
-    if let Some(defecto) = &examen.defecto {
-        return contar_defecto(defecto);
+fn print_exam(project: &Project, exam: &Exam) -> Result<()> {
+    println!("{}::{}", project.name(), exam.piece);
+    if let Some(defect) = &exam.defect {
+        return print_defect(defect);
     }
-    for flojo in &examen.flojos {
-        println!("  ! una función que solo devuelve `{flojo}` ya cumple el contrato");
+    for lazy_body in &exam.lazy {
+        println!("  ! a function that only returns `{lazy_body}` already meets the contract");
     }
-    if examen.flojos.is_empty() {
-        println!("  ✔ ninguna respuesta de relleno lo cumple");
+    if exam.lazy.is_empty() {
+        println!("  ✔ no filler answer meets it");
     }
-    if let Some(m) = &examen.mutantes {
+    if let Some(m) = &exam.mutants {
         println!(
-            "  {} errores a propósito rechazados, {} aceptados, {} sin contar",
-            m.rechazados,
-            m.vivos.len(),
-            m.sin_contar
+            "  {} planted bugs rejected, {} accepted, {} not counted",
+            m.rejected,
+            m.survivors.len(),
+            m.uncounted
         );
-        for vivo in &m.vivos {
-            println!("  ! pasó {vivo}");
+        for survivor in &m.survivors {
+            println!("  ! let through {survivor}");
         }
     }
     Ok(())
 }
 
-fn leer(ruta: &Path) -> Result<String> {
-    if ruta == Path::new("-") {
-        let mut texto = String::new();
-        std::io::stdin().read_to_string(&mut texto)?;
-        return Ok(texto);
+fn read(path: &Path) -> Result<String> {
+    if path == Path::new("-") {
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text)?;
+        return Ok(text);
     }
-    std::fs::read_to_string(ruta).with_context(|| format!("no pude leer {}", ruta.display()))
+    std::fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))
 }

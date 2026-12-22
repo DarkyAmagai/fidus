@@ -1,129 +1,155 @@
 <h1>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="logo/fidus-oscuro.svg">
-    <img src="logo/fidus-claro.svg" alt="fidus" width="320">
+    <source media="(prefers-color-scheme: dark)" srcset="logo/fidus-dark.svg">
+    <img src="logo/fidus-light.svg" alt="fidus" width="320">
   </picture>
 </h1>
 
-Tú escribes qué debe cumplir una función. Una IA escribe el código y la prueba de que lo cumple. Si no queda demostrado, no entra.
+You write what a function must do. An AI writes the code and the proof that it does it. If it is not proved, it does not get in.
 
-*Fidus* es "confiable" en latín. La prueba la revisa [Verus](https://github.com/verus-lang/verus), un verificador para Rust que ya existía. fidus pone lo que falta para usarlo con una IA: que no pueda hacer trampa, que reciba sus errores para corregir y que nada sin demostrar llegue a tu rama.
+*Fidus* is Latin for "trustworthy". The proof is checked by [Verus](https://github.com/verus-lang/verus), an existing verifier for Rust. fidus adds what it takes to use it with an AI: the AI cannot cheat, it gets its errors back so it can fix them, and nothing unproved reaches your branch.
 
-> ¿Por qué esperar a que una empresa multimillonaria rehaga la rueda cuando podemos cambiar su estilo?
+> Why wait for a billion-dollar company to reinvent the wheel when we can change its style?
 
-Por eso no hay un lenguaje nuevo ni un compilador nuevo. Es Rust de siempre, con una herramienta encima.
+That is why there is no new language and no new compiler here. It is plain Rust with a tool on top.
 
-## Un ejemplo
+## An example
 
-Tú escribes el contrato y dejas un hueco:
+You write the contract and leave a hole:
 
 ```rust
-//@pieza buscar
-/// Dónde está `x`, o `None` solo si de verdad no está.
-pub fn buscar(v: &[u64], x: u64) -> (r: Option<usize>)
+//@piece search
+/// Where `x` is, or `None` only if it really is not there.
+pub fn search(v: &[u64], x: u64) -> (r: Option<usize>)
     requires
-        ordenado(v@),
+        sorted(v@),
     ensures
         r is Some ==> r->0 < v@.len() && v@[r->0 as int] == x,
         r is None ==> !v@.contains(x),
 {
-    //@cuerpo
+    //@body
 }
 ```
 
-La IA llena el hueco. Si se equivoca y nunca revisa la última posición, no hace falta que a alguien se le ocurra esa prueba. fidus le responde qué línea falla y qué es lo que no se cumple:
+The AI fills the hole. If it gets it wrong and never looks at the last position, nobody has to think of that test. fidus answers with the line that fails and the condition that does not hold:
 
 ```json
-"mensaje": "invariant not satisfied before loop",
-"donde": "cuerpo:8",
-"codigo": "forall|i: int| hasta <= i < v@.len() ==> v@[i] > x,"
+"message": "invariant not satisfied before loop",
+"at": "body:8",
+"code": "forall|i: int| hi <= i < v@.len() ==> v@[i] > x,"
 ```
 
-El código que sí pasó está en [`ejemplos/`](ejemplos), listo para usarse como cualquier módulo de Rust. Ahí también hay un lector de enteros LEB128, el formato de Protocol Buffers y WebAssembly, que rechaza datos cortados, números que no caben y números escritos de más de una forma. Las tres cosas están demostradas para cualquier entrada.
+The code that did pass is in [`examples/`](examples), ready to use like any Rust module. There is also a reader for LEB128 integers, the format used by Protocol Buffers and WebAssembly. It rejects truncated data, numbers that do not fit and numbers written in more than one way, and all three are proved for every possible input.
 
-## Instalar
+## Install
 
-Necesitas Linux en x86_64.
+fidus runs on Linux and macOS, on x86_64 and ARM. It needs one exact version of Verus and one of Rust, and the first three ways below bring both.
 
-**Con Nix**, trae Verus y el Rust que pide:
+**Script.** You need [rustup](https://rustup.rs), `curl` and `unzip`.
 
 ```sh
-nix run github:DarkyAmagai/fidus -- --help
+curl -sSfL https://raw.githubusercontent.com/DarkyAmagai/fidus/v0.2.0/install.sh | sh
 ```
 
-**Sin Nix**, baja Verus 0.2026.12.20.7c69201 de [sus publicaciones](https://github.com/verus-lang/verus/releases), ponlo en el `PATH` y corre:
+It installs into `~/.local/share/fidus` and adds `cargo fidus`. [The script](install.sh) can also build fidus from source with `--source` and remove everything it installed with `--uninstall`.
+
+**Nix.** Not available on Intel Macs.
 
 ```sh
-rustup toolchain install 1.100.1
-cargo +1.100.1 install --git https://github.com/DarkyAmagai/fidus cargo-fidus
+nix run github:DarkyAmagai/fidus -- --help       # try it
+nix profile install github:DarkyAmagai/fidus     # keep it
 ```
 
-## Usarlo
+For NixOS or home-manager, use the package `default` or the overlay `overlays.default`, which adds `pkgs.cargo-fidus`.
 
-En `fidus.toml` dices qué contratos hay y a dónde va el resultado:
+**Docker.**
+
+```sh
+docker build -t fidus https://github.com/DarkyAmagai/fidus.git#v0.2.0
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" fidus gate
+```
+
+**Cargo.** Download Verus 0.2026.12.20.7c69201 from [its releases](https://github.com/verus-lang/verus/releases), put it in your `PATH`, run `rustup toolchain install 1.100.1`, and then one of these:
+
+```sh
+cargo binstall --git https://github.com/DarkyAmagai/fidus cargo-fidus              # prebuilt
+cargo +1.100.1 install --git https://github.com/DarkyAmagai/fidus cargo-fidus      # from source
+```
+
+**In GitHub Actions**, this step proves everything again on each run:
+
+```yaml
+- uses: DarkyAmagai/fidus@v0.2.0
+```
+
+## Use it
+
+`fidus.toml` says which contracts exist and where the result goes:
 
 ```toml
 verus = "0.2026.12.20.7c69201"
 
-[[contrato]]
-ruta = "contratos/orden.rs"
-salida = "src/orden.rs"
-elige = { ordenar = "mezcla" }
+[[contract]]
+path = "contracts/sorting.rs"
+output = "src/sorting.rs"
+variants = { sort = "merge" }
 ```
 
-| Orden | Qué hace |
+| Command | What it does |
 |---|---|
-| `cargo fidus examinar` | Busca contratos imposibles o flojos, y mete errores a propósito para ver si los nota. |
-| `cargo fidus sellar orden` | Apruebas el contrato. Si cambia después, nada pasa hasta que lo vuelvas a sellar. |
-| `cargo fidus bucle ordenar.mezcla --ia "COMANDO"` | Le pide el código a la IA y le devuelve sus errores hasta que pase o se rinda. |
-| `cargo fidus revisar` | Revisa solo lo que cambió. Es para mientras trabajas. |
-| `cargo fidus generar` | Demuestra todo y escribe los archivos que se compilan. |
-| `cargo fidus comprobar` | La compuerta para CI: demuestra todo desde cero y falla si alguien tocó el resultado. |
+| `cargo fidus examine` | Looks for impossible or lazy contracts, and plants bugs to see whether they get caught. |
+| `cargo fidus seal sorting` | You approve the contract. If it changes later, nothing passes until you seal it again. |
+| `cargo fidus loop sort.merge --ai "COMMAND"` | Asks the AI for the code and sends its errors back until it passes or gives up. |
+| `cargo fidus check` | Checks only what changed. For while you work. |
+| `cargo fidus generate` | Proves everything and writes the files that get compiled. |
+| `cargo fidus gate` | The gate for CI: proves everything from scratch and fails if someone touched the result. |
 
-`COMANDO` es cualquier programa que lea el pedido por la entrada y responda por la salida. Si tu agente trabaja dentro del repositorio, dale [la skill](skills/fidus/SKILL.md).
+`COMMAND` is any program that reads the prompt from standard input and answers on standard output. If your agent works inside the repository, give it [the skill](skills/fidus/SKILL.md).
 
-Una función puede tener varias versiones contra el mismo contrato. En los ejemplos, `ordenar` tiene dos: `insercion` es seis veces más rápida con 100 números y `mezcla` es 43 veces más rápida con 50,000. Las dos están demostradas, y cambiar de una a otra es cambiar una palabra.
+A function can have several versions for the same contract. In the examples `sort` has two: `insertion` is six times faster with 100 numbers, and `merge` is 43 times faster with 50,000. Both are proved, and switching from one to the other means changing one word.
 
-## Qué garantiza y qué no
+## What it guarantees and what it does not
 
-Si `comprobar` sale con 0, para cualquier dato que cumpla el `requires`, cada función cumple su contrato, siempre termina, no se sale de un arreglo, no desborda un número y no toca nada de afuera.
+If `gate` exits with 0, then for any input that satisfies the `requires`, every function meets its contract, always terminates, never reads outside an array, never overflows a number and touches nothing outside.
 
-Lo que **no** garantiza:
+What it does **not** guarantee:
 
-- Que el contrato diga lo que querías. Eso lo revisas tú; `examinar` ayuda.
-- Que el ejecutable sea correcto. Se confía en rustc, LLVM, Verus y Z3.
-- Nada sobre velocidad, ni que alcancen la memoria o la pila. Pedir demasiada memoria todavía puede tirar el programa.
-- Nada sobre archivos, red, hilos o código async. fidus es para la lógica que decide, no para la que conecta.
+- That the contract says what you wanted. You review that; `examine` helps.
+- That the executable is correct. You trust rustc, LLVM, Verus and Z3.
+- Anything about speed, or that memory and stack are enough. Asking for too much memory can still crash the program.
+- Anything about files, network, threads or async code. fidus is for the logic that decides, not for the code that connects.
 
-También cuesta. La prueba suele ocupar mucho más que el código: el lector de LEB128 son 129 líneas, y uno sin demostrar cabe en 8. Úsalo donde un error sale caro.
+It also has a cost. The proof is usually much longer than the code: the LEB128 reader takes 129 lines, and an unproved one fits in 8. Use it where a mistake is expensive.
 
-Se probaron 24 formas de hacer trampa y ninguna pasó. Verus por sí solo acepta la mitad, porque detenerlas no es su trabajo. Los detalles y los huecos conocidos están en [el modelo de amenazas](docs/MODELO-DE-AMENAZAS.md), y los números, en [la medición](medicion/MEDICION.md).
+We tried 24 ways to cheat and none got through. Verus alone accepts half of them, because stopping them is not its job. The details and the known gaps are in [the threat model](docs/THREAT-MODEL.md), and the numbers in [the measurements](measurements/README.md).
 
-## Qué viene de Rattle
+## What comes from Rattle
 
-[Rattle](https://github.com/anthropics/rattle) es un lenguaje de Anthropic, parecido a Rust, en el que los programas se demuestran hasta el ejecutable. fidus toma varias de sus ideas y las lleva a Rust. No usa su código, y Anthropic no participa en este proyecto ni lo respalda.
+[Rattle](https://github.com/anthropics/rattle) is a language from Anthropic, similar to Rust, where programs are proved all the way down to the executable. fidus takes several of its ideas to Rust. It uses none of its code, and Anthropic neither takes part in this project nor endorses it.
 
-| Idea | En fidus |
+| Idea | In fidus |
 |---|---|
-| El contrato junto a la función | Sí, con la sintaxis de Verus |
-| Terminar siempre y no entrar en pánico | Sí, y es obligatorio, salvo por falta de memoria |
-| Varias implementaciones contra un mismo contrato | Sí, con variantes |
-| Meter errores a propósito para probar el contrato | Sí, y automático con `examinar` |
-| Revisar solo lo que cambió | Sí, por función |
-| Skill para agentes y modelo de amenazas | Sí |
-| Demostrar hasta el ejecutable | No. Llega hasta el código fuente |
-| Compilar más rápido que Rust | No. Se compila con rustc |
-| Contratos sobre archivos, hilos, `unsafe`, SIMD o ensamblador | No |
+| The contract next to the function | Yes, with Verus syntax |
+| Always terminate and never panic | Yes, and it is required, except for running out of memory |
+| Several implementations for one contract | Yes, with variants |
+| Plant bugs to test the contract | Yes, automatically with `examine` |
+| Recheck only what changed | Yes, per function |
+| A skill for agents and a threat model | Yes |
+| Prove down to the executable | No. It stops at the source code |
+| Compile faster than Rust | No. rustc compiles it |
+| Contracts on files, threads, `unsafe`, SIMD or assembly | No |
 
-## Desarrollo
+## Development
 
 ```sh
-nix develop      # o Verus en el PATH
-cargo test       # alrededor de un minuto
+nix develop      # or Verus in your PATH
+cargo test       # about a minute
 ```
 
-fidus se escribió con ayuda de IA: la herramienta, los contratos de ejemplo, sus sellos y sus pruebas los hizo Claude, dirigido por Oscar Davis. El código de los ejemplos pasó por la misma compuerta que propone.
+fidus was written with the help of AI: Claude made the tool, the example contracts, their seals and their proofs, directed by Oscar Davis. The code in the examples went through the same gate it proposes.
 
-## Licencia
+Up to version 0.1.0, the commands, `fidus.toml` and the contract markers were in Spanish. [The changelog](CHANGELOG.md) lists every new name.
 
-[MIT](LICENSE-MIT) o [Apache 2.0](LICENSE-APACHE), la que prefieras. Es la costumbre en Rust: MIT es corta y compatible con casi todo, y Apache 2.0 agrega un permiso explícito sobre patentes.
+## License
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. That is the custom in Rust: MIT is short and compatible with almost everything, and Apache 2.0 adds an explicit patent grant.

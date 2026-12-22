@@ -1,4 +1,4 @@
-//! `fidus.toml`: qué contratos hay, a dónde va lo que se genera y con qué Verus se demuestra.
+//! `fidus.toml`: which contracts exist, where the output goes and which Verus proves it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -6,120 +6,123 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-use crate::contrato::{Contrato, Pieza, nombre_valido};
-use crate::proyecto::Proyecto;
+use crate::contract::{Contract, Piece, valid_name};
+use crate::project::Project;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Archivo {
+struct SourceFile {
     verus: String,
-    contrato: Vec<Seccion>,
+    contract: Vec<Section>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Seccion {
-    ruta: PathBuf,
-    salida: PathBuf,
-    /// Qué variante de cada pieza se compila. Las demás también tienen que quedar demostradas.
+struct Section {
+    path: PathBuf,
+    output: PathBuf,
+    /// Which variant of each piece gets compiled. The others have to be proved too.
     #[serde(default)]
-    elige: BTreeMap<String, String>,
+    variants: BTreeMap<String, String>,
 }
 
 pub struct Config {
-    /// La única versión de Verus que se acepta: es parte de aquello en lo que se confía.
+    /// The only Verus version accepted: it is part of what you trust.
     pub verus: String,
-    /// La carpeta de `fidus.toml`; las rutas de adentro parten de ahí.
-    pub raiz: PathBuf,
-    pub proyectos: Vec<Proyecto>,
+    /// The folder of `fidus.toml`; the paths inside it are relative to this.
+    pub root: PathBuf,
+    pub projects: Vec<Project>,
 }
 
-/// `[contrato::]pieza[.variante]`
-pub struct Blanco<'a> {
-    pub proyecto: &'a Proyecto,
-    pub pieza: &'a Pieza,
-    pub variante: String,
+/// `[contract::]piece[.variant]`
+pub struct Target<'a> {
+    pub project: &'a Project,
+    pub piece: &'a Piece,
+    pub variant: String,
 }
 
 impl Config {
-    pub fn leer(ruta: &Path) -> Result<Self> {
-        let texto = std::fs::read_to_string(ruta)
-            .with_context(|| format!("no pude leer {}", ruta.display()))?;
-        let archivo: Archivo =
-            toml::from_str(&texto).with_context(|| format!("en {}", ruta.display()))?;
-        let raiz = match ruta.parent() {
+    pub fn read(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        let file: SourceFile =
+            toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+        let root = match path.parent() {
             Some(p) if p != Path::new("") => p.to_path_buf(),
             _ => PathBuf::from("."),
         };
-        let mut proyectos: Vec<Proyecto> = Vec::new();
-        for seccion in archivo.contrato {
-            let contrato = Contrato::leer(&raiz.join(&seccion.ruta))?;
-            for (pieza, variante) in &seccion.elige {
-                contrato.pieza(pieza)?;
+        let mut projects: Vec<Project> = Vec::new();
+        for section in file.contract {
+            let contract = Contract::read(&root.join(&section.path))?;
+            for (piece, variant) in &section.variants {
+                contract.piece(piece)?;
                 ensure!(
-                    nombre_valido(variante),
-                    "`{variante}` no sirve como nombre de variante"
+                    valid_name(variant),
+                    "`{variant}` is not a valid variant name"
                 );
             }
             ensure!(
-                proyectos.iter().all(|p| p.nombre() != contrato.nombre()),
-                "hay dos contratos que se llaman `{}`",
-                contrato.nombre()
+                projects.iter().all(|p| p.name() != contract.name()),
+                "two contracts are named `{}`",
+                contract.name()
             );
-            proyectos.push(Proyecto {
-                contrato,
-                salida: raiz.join(seccion.salida),
-                elige: seccion.elige,
+            projects.push(Project {
+                contract,
+                output: root.join(section.output),
+                variants: section.variants,
             });
         }
-        ensure!(!proyectos.is_empty(), "fidus.toml no tiene contratos");
+        ensure!(!projects.is_empty(), "fidus.toml has no contracts");
         Ok(Self {
-            verus: archivo.verus,
-            raiz,
-            proyectos,
+            verus: file.verus,
+            root,
+            projects,
         })
     }
 
-    pub fn blanco(&self, texto: &str) -> Result<Blanco<'_>> {
-        let (contrato, resto) = match texto.split_once("::") {
+    pub fn target(&self, text: &str) -> Result<Target<'_>> {
+        let (contract, rest) = match text.split_once("::") {
             Some((c, r)) => (Some(c), r),
-            None => (None, texto),
+            None => (None, text),
         };
-        let (pieza, variante) = resto.split_once('.').unwrap_or((resto, ""));
+        let (piece, variant) = rest.split_once('.').unwrap_or((rest, ""));
         ensure!(
-            variante.is_empty() || nombre_valido(variante),
-            "`{variante}` no sirve como nombre de variante"
+            variant.is_empty() || valid_name(variant),
+            "`{variant}` is not a valid variant name"
         );
-        let hallados: Vec<Blanco> = self
-            .proyectos
+        let found: Vec<Target> = self
+            .projects
             .iter()
-            .filter(|p| contrato.is_none_or(|c| c == p.nombre()))
-            .filter_map(|proyecto| {
-                let pieza = proyecto.contrato.pieza(pieza).ok()?;
-                Some(Blanco {
-                    proyecto,
-                    pieza,
-                    variante: variante.to_string(),
+            .filter(|p| contract.is_none_or(|c| c == p.name()))
+            .filter_map(|project| {
+                let piece = project.contract.piece(piece).ok()?;
+                Some(Target {
+                    project,
+                    piece,
+                    variant: variant.to_string(),
                 })
             })
             .collect();
-        match <[Blanco; 1]>::try_from(hallados) {
-            Ok([blanco]) => Ok(blanco),
+        match <[Target; 1]>::try_from(found) {
+            Ok([target]) => Ok(target),
             Err(v) if v.is_empty() => {
-                let hay: Vec<String> = self
-                    .proyectos
+                let known: Vec<String> = self
+                    .projects
                     .iter()
                     .flat_map(|p| {
-                        p.contrato
-                            .piezas
+                        p.contract
+                            .pieces
                             .iter()
-                            .map(|z| format!("{}::{}", p.nombre(), z.nombre))
+                            .map(|z| format!("{}::{}", p.name(), z.name))
                     })
                     .collect();
-                bail!("no existe la pieza `{texto}`; hay: {}", hay.join(", "))
+                bail!(
+                    "there is no piece `{text}`; there are: {}",
+                    known.join(", ")
+                )
             }
             Err(_) => {
-                bail!("`{pieza}` está en más de un contrato; escribe `contrato::{pieza}`")
+                bail!("`{piece}` is in more than one contract; write `contract::{piece}`")
             }
         }
     }

@@ -1,38 +1,38 @@
 ---
 name: fidus
-description: Escribir contratos y conseguir código de Rust demostrado con fidus y Verus. Úsala en un repositorio con fidus.toml, o cuando pidan que el código de una IA quede demostrado y no solo probado.
+description: Write contracts and get proved Rust code with fidus and Verus. Use it in a repository with a fidus.toml, or when someone asks for AI-written code to be proved and not only tested.
 license: MIT OR Apache-2.0
 ---
 
-# Trabajar con fidus
+# Working with fidus
 
-Una persona aprueba qué debe cumplir una función. Tú escribes el código y la prueba. Verus revisa las dos cosas y fidus no deja pasar nada que no quede demostrado.
+A person approves what a function must do. You write the code and the proof. Verus checks both, and fidus lets nothing through that is not proved.
 
-## Lo que nunca haces
+## What you never do
 
-- **Sellar.** `cargo fidus sellar` es la firma de la persona. Si cambiaste un contrato, enséñale el cambio y pídele que lo selle.
-- **Aflojar para pasar.** No quites un `ensures`, no agregues un `requires` y no cambies de versión de Verus para que algo pase. Si crees que el contrato es imposible, di qué parte y por qué.
-- **Editar el archivo generado.** Sale de `cargo fidus generar`. Lo que se cambia es la propuesta, en `CONTRATO.aceptadas/`.
+- **Seal.** `cargo fidus seal` is the person's signature. If you changed a contract, show them the change and ask them to seal it.
+- **Weaken it to pass.** Do not remove an `ensures`, add a `requires` or change the version of Verus to get something through. If you think the contract is impossible, say which part and why.
+- **Edit the generated file.** It comes from `cargo fidus generate`. What you change is the proposal, in `CONTRACT.accepted/`.
 
-## Escribir el código de una pieza
+## Writing the code of a piece
 
-1. `cargo fidus pedido PIEZA` te da la guía, el contrato y el formato de la respuesta. Léelo completo.
-2. Escribe la propuesta en un archivo y corre `cargo fidus verificar PIEZA archivo.txt`. Responde en JSON en uno o dos segundos, así que verifica después de cada cambio.
-3. Lee los errores en este orden: `trampa` es una palabra que no se permite; `"compila": false` es un error de Rust; lo demás es una prueba que falta. En `partes`, ✘ marca justo lo que no se pudo demostrar.
-4. Si falla la prueba, pregúntate primero si lo que pide es cierto. Muchas veces el código está mal y Verus tiene razón. Si es cierto, casi siempre falta algo en un `invariant`.
-5. Cuando pase, repite con `--aceptar`. Después corre `cargo fidus generar`.
+1. `cargo fidus prompt PIECE` gives you the guide, the contract and the format of the answer. Read all of it.
+2. Write the proposal to a file and run `cargo fidus verify PIECE file.txt`. It answers in JSON within a second or two, so verify after every change.
+3. Read the errors in this order: `cheat` is a word that is not allowed; `"compiles": false` is a Rust error; anything else is a missing proof. In `parts`, ✘ marks exactly what could not be proved.
+4. If the proof fails, first ask yourself whether what it asks for is true. Often the code is wrong and Verus is right. If it is true, something is almost always missing from an `invariant`.
+5. Once it passes, run it again with `--accept`. Then run `cargo fidus generate`.
 
-Para otra versión de la misma función, más rápida por ejemplo, usa `PIEZA.nombre`. Cumple el mismo contrato, y en `elige`, dentro de `fidus.toml`, la persona decide cuál se compila. Empieza por la versión más simple: sus lemas te sirven para la rápida.
+For another version of the same function, a faster one for example, use `PIECE.name`. It meets the same contract, and the person decides which one is compiled with `variants` in `fidus.toml`. Start with the simplest version: its lemmas will help you with the fast one.
 
-## Proponer un contrato
+## Proposing a contract
 
-1. Escribe qué debe cumplir el resultado, sin decir cómo. Cubre cada caso: qué significa `Some`, qué significa `None` y qué pasa con los datos malos.
-2. Pregúntate qué podría devolver un programa flojo y aun así cumplir. `cargo fidus examinar PIEZA` lo intenta por ti.
-3. Consigue una propuesta que pase y vuelve a correr `examinar`: mete errores a propósito en el código. Revisa cada uno que pase. O no es un error de verdad, o al contrato le falta algo.
-4. Entrégale a la persona el contrato con una frase por cada `ensures`, y dile qué deja sin decidir: orden, velocidad, memoria.
+1. Write what the result must satisfy, without saying how. Cover every case: what `Some` means, what `None` means and what happens with bad input.
+2. Ask yourself what a lazy program could return and still comply. `cargo fidus examine PIECE` tries that for you.
+3. Get a proposal that passes and run `examine` again: it plants bugs in the code on purpose. Review each one that gets through. Either it is not really a bug, or the contract is missing something.
+4. Hand the person the contract with one sentence per `ensures`, and tell them what it leaves open: order, speed, memory.
 
-`(r->0).1` lleva paréntesis: `r->0.1` se lee como el número 0.1 y no compila.
+`(r->0).1` needs its parentheses: `r->0.1` is read as the number 0.1 and does not compile.
 
-## Antes de terminar
+## Before you finish
 
-`cargo fidus comprobar` tiene que salir con 0. Es lo mismo que corre en CI: demuestra todo desde cero, sin caché. `revisar` es para mientras trabajas y no cuenta como veredicto.
+`cargo fidus gate` has to exit with 0. It is what runs in CI: it proves everything from scratch, without a cache. `check` is for while you work and does not count as a verdict.

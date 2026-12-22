@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cargo-fidus", "ejemplos"]
+members = ["crates/cargo-fidus", "examples"]
 
 [workspace.package]
 edition = "2024"
@@ -8,8 +8,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 repository = "https://github.com/DarkyAmagai/fidus"
 rust-version = "1.100.1"
-version = "0.1.0"
+version = "0.2.0"
 
-# Resumir los 150 MB de Verus para la caché tarda segundos si sha2 no va optimizado.
+# Hashing the 150 MB of Verus for the cache takes seconds if sha2 is not optimized.
 [profile.dev.package."*"]
 opt-level = 2

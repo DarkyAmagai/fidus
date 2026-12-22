@@ -1,12 +1,20 @@
 [package]
 name = "cargo-fidus"
-description = "No da por bueno el código de una IA hasta que Verus demuestra que cumple su contrato"
+description = "Accepts code from an AI only once Verus proves that it meets its contract"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+readme = "../../README.md"
+keywords = ["verification", "verus", "ai", "proof", "contracts"]
+categories = ["command-line-utilities", "development-tools::cargo-plugins", "development-tools::testing"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }.tar.gz"
+bin-dir = "{ name }-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
 
 [dependencies]
 anyhow = "1"

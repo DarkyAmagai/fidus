@@ -1,0 +1,22 @@
+=== body
+    let mut lo: usize = 0;
+    let mut hi: usize = v.len();
+    while lo < hi
+        invariant
+            sorted(v@),
+            lo <= hi <= v@.len(),
+            forall|i: int| 0 <= i < lo ==> v@[i] < x,
+            forall|i: int| hi <= i < v@.len() ==> v@[i] > x,
+        decreases hi - lo,
+    {
+        let mid = lo + (hi - lo) / 2;
+        let here = v[mid];
+        if here == x {
+            return Some(mid);
+        } else if here < x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    None
