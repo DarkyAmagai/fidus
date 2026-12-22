@@ -8,7 +8,7 @@ An AI that delivers text and wants, by mistake or on purpose, to get something t
 
 ## What it means when `gate` exits with 0
 
-If everything in the next section is correct, then for any input that satisfies the `requires`:
+If everything in the next section is correct, and leaving out the [open holes](#open-holes), then for any input that satisfies the `requires`:
 
 - The function satisfies every `ensures`.
 - It always terminates.
@@ -32,7 +32,17 @@ If everything in the next section is correct, then for any input that satisfies 
 3. Verus runs with `--no-cheating` and with the root marked `untrusted`.
 4. fidus checks that Verus saw every piece and the whole file, not only that it ended well.
 
-There are 24 cheats in [the tests](../crates/cargo-fidus/tests/with_verus.rs). `verus --no-cheating` alone accepts 12 of them: `cfg` to compile something other than what was proved, functions that never terminate, declaring itself `trusted`, closing the function early, locks that wait forever, and threads. Verus does not promise to stop those: its job is a different one.
+There are 28 cheats in [the tests](../crates/cargo-fidus/tests/with_verus.rs). `verus --no-cheating` alone accepts 16 of them: `cfg` to compile something other than what was proved, functions that never terminate, declaring itself `trusted`, closing the function early, locks that wait forever, threads, reading a file of the machine while compiling, and three open bugs of Verus that prove `false`. Verus does not promise to stop most of those: its job is a different one.
+
+## Open holes
+
+Each of these lets a proposal that breaks its contract come out as `proved` and pass `gate`. They are written as ignored tests in the same file; `cargo test -- --ignored` shows them.
+
+- **A label glued to a string hides code from the filter.** In `'r"\""` the filter reads a raw string and rustc reads the label `'r` and a normal string. What comes after can be `cfg`, `std::process::exit` or `unsafe`, so this one also breaks the promise of touching nothing outside.
+- **The body can replace the names the contract uses.** The `ensures` ends up in the same block as the body, so a `use` or a `spec fn` in the body can change what it says. It can happen by accident, with `use vstd::math::*` and a contract that has its own `max`.
+- **A ghost value of type `!` proves `false`** (verus#3787). With `false` anything passes, also code that panics or never ends.
+- **A `break` inside the arguments of a call loses a borrow** (rust#160598), and Verus trusts the borrow checker.
+- **`crate::` and `super::` can point somewhere else when compiled.** Verus sees the file as `crate::contract`; your crate can have another `contract`.
 
 ## Known gaps
 
@@ -42,6 +52,6 @@ There are 24 cheats in [the tests](../crates/cargo-fidus/tests/with_verus.rs). `
 - **The stack and the memory can run out.** A proved recursive function can overflow the stack, and `Vec::with_capacity(usize::MAX)` passes even though it panics when it runs. Verus does not count memory. A test keeps this on record.
 - **There is nothing about time.** Not speed, and not taking equally long for every secret. Do not use this to compare passwords and assume it is safe.
 - **A contract can say less than it seems to.** `examine` helps you see it, but finding nothing does not prove the contract is complete.
-- **The filter and rustc read the text with different programs.** A difference between the two could open a gap. None is known.
+- **The filter and rustc read the text with different programs.** A difference between the two can open a gap. One is known, the first of the open holes.
 
 Nobody outside the project has audited fidus. If you find a cheat that passes, open an issue with the proposal: it becomes one more test.
