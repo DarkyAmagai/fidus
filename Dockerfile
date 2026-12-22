@@ -1,4 +1,4 @@
-# docker build -t fidus https://github.com/DarkyAmagai/fidus.git#v0.2.0
+# docker build -t fidus https://github.com/DarkyAmagai/fidus.git
 # docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" fidus gate
 FROM rust:1.100.1-trixie AS build
 ENV FIDUS_HOME=/opt/fidus

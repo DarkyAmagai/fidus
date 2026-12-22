@@ -23,7 +23,7 @@ If everything in the next section is correct, then for any input that satisfies 
 - **fidus**: the filter, how the file is put together and how the answer from Verus is read.
 - **The contract.** Verus proves what it says, not what you meant.
 - **That you compile with the same version of vstd.** fidus does not check your `Cargo.toml`.
-- **Where you install from.** `install.sh` checks Verus against a checksum written in the script. The checksum of the fidus binary comes from the same release as the binary, so it catches a broken download, not a stolen account. If that matters to you, build it with `--source`; the GitHub Action always does.
+- **Where you install from.** `install.sh` checks Verus against a checksum written in the script. When there is a published binary of fidus, its checksum comes from the same release, so it catches a broken download, not a stolen account. If that matters to you, build it with `--source`; Docker, Nix and the GitHub Action always do.
 
 ## How cheats are stopped
 

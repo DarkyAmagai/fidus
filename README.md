@@ -48,10 +48,10 @@ fidus runs on Linux and macOS, on x86_64 and ARM. It needs one exact version of 
 **Script.** You need [rustup](https://rustup.rs), `curl` and `unzip`.
 
 ```sh
-curl -sSfL https://raw.githubusercontent.com/DarkyAmagai/fidus/v0.2.0/install.sh | sh
+curl -sSfL https://raw.githubusercontent.com/DarkyAmagai/fidus/main/install.sh | sh
 ```
 
-It installs into `~/.local/share/fidus` and adds `cargo fidus`. [The script](install.sh) can also build fidus from source with `--source` and remove everything it installed with `--uninstall`.
+It installs into `~/.local/share/fidus` and adds `cargo fidus`. [The script](install.sh) also removes everything it installed, with `--uninstall`.
 
 **Nix.** Not available on Intel Macs.
 
@@ -65,21 +65,21 @@ For NixOS or home-manager, use the package `default` or the overlay `overlays.de
 **Docker.**
 
 ```sh
-docker build -t fidus https://github.com/DarkyAmagai/fidus.git#v0.2.0
+docker build -t fidus https://github.com/DarkyAmagai/fidus.git
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" fidus gate
 ```
 
-**Cargo.** Download Verus 0.2026.12.20.7c69201 from [its releases](https://github.com/verus-lang/verus/releases), put it in your `PATH`, run `rustup toolchain install 1.100.1`, and then one of these:
+**Cargo.** Download Verus 0.2026.12.20.7c69201 from [its releases](https://github.com/verus-lang/verus/releases), put it in your `PATH` and run:
 
 ```sh
-cargo binstall --git https://github.com/DarkyAmagai/fidus cargo-fidus              # prebuilt
-cargo +1.100.1 install --git https://github.com/DarkyAmagai/fidus cargo-fidus      # from source
+rustup toolchain install 1.100.1
+cargo +1.100.1 install --git https://github.com/DarkyAmagai/fidus cargo-fidus
 ```
 
-**In GitHub Actions**, this step proves everything again on each run:
+**In GitHub Actions**, this step proves everything again on each run. Replace `main` with a commit to pin it:
 
 ```yaml
-- uses: DarkyAmagai/fidus@v0.2.0
+- uses: DarkyAmagai/fidus@main
 ```
 
 ## Use it

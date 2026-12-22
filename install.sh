@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs fidus together with the exact Verus and Rust it needs.
 #
-#   sh install.sh                    download the released binary
-#   sh install.sh --source           build this version from GitHub instead
+#   sh install.sh                    download the binary, or build it if this version has none
+#   sh install.sh --source           always build it from GitHub
 #   sh install.sh --source FOLDER    build it from a local copy
 #   sh install.sh --uninstall        remove what this script installed
 #
@@ -22,7 +22,8 @@ MARK="# fidus launcher, written by install.sh"
 
 fail() { echo "fidus: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "this needs \`$1\`. $2"; }
-fetch() { curl --proto '=https' --tlsv1.2 -sSfL -o "$2" "$1" || fail "could not download $1"; }
+get() { curl --proto '=https' --tlsv1.2 -sfL -o "$2" "$1"; }
+fetch() { get "$1" "$2" || fail "could not download $1"; }
 
 check_sum() { # FILE SHA256
     if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$1"); else sum=$(shasum -a 256 "$1"); fi
@@ -71,11 +72,12 @@ install_verus() {
     mv "$TMP/verus-$verus" "$HOME_DIR/verus"
 }
 
+# Returns 1 if this version has no published binary.
 install_binary() {
     name=cargo-fidus-v$VERSION-$target
+    get "$REPO/releases/download/v$VERSION/SHA256SUMS" "$TMP/SHA256SUMS" || return 1
     echo "Downloading fidus $VERSION"
     fetch "$REPO/releases/download/v$VERSION/$name.tar.gz" "$TMP/$name.tar.gz"
-    fetch "$REPO/releases/download/v$VERSION/SHA256SUMS" "$TMP/SHA256SUMS"
     sum=$(grep -F "  $name.tar.gz" "$TMP/SHA256SUMS") || fail "SHA256SUMS does not list $name.tar.gz"
     check_sum "$TMP/$name.tar.gz" "${sum%% *}"
     tar -xzf "$TMP/$name.tar.gz" -C "$TMP"
@@ -88,7 +90,7 @@ build_binary() { # [FOLDER]
     if [ -n "${1-}" ]; then
         set -- --path "$1/crates/cargo-fidus"
     else
-        set -- --git "$REPO" --tag "v$VERSION" cargo-fidus
+        set -- --git "$REPO" cargo-fidus
     fi
     CARGO_TARGET_DIR=$TMP/target cargo "+$RUST" install --quiet --locked --force --no-track --root "$HOME_DIR" "$@"
 }
@@ -112,7 +114,7 @@ main() {
     trap 'rm -rf "$TMP"' EXIT
     rustup toolchain install "$RUST" --profile minimal --no-self-update
     install_verus
-    if [ "${1-}" = --source ]; then build_binary "${2-}"; else install_binary; fi
+    if [ "${1-}" = --source ] || ! install_binary; then build_binary "${2-}"; fi
     cat > "$LAUNCHER" <<END
 #!/bin/sh
 $MARK

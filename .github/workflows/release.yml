@@ -1,10 +1,10 @@
 name: Release
 
-# On a tag: builds the binaries, publishes them and installs them again from the outside, on every
-# platform. On a pull request that touches how fidus is installed: everything except publishing.
+# Run by hand from the Actions tab: tests fidus on every platform, publishes the version written in
+# install.sh with its binaries, and installs them again from the outside. On a pull request that
+# touches how fidus is installed: everything except publishing.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
   pull_request:
     paths: [install.sh, action.yml, Dockerfile, .dockerignore, flake.nix, flake.lock, .github/workflows/release.yml]
 
@@ -85,7 +85,7 @@ jobs:
 
   publish:
     needs: [build, nix, docker]
-    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -101,11 +101,11 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          grep -qx "VERSION=${GITHUB_REF_NAME#v}" install.sh
+          version=$(sed -n 's/^VERSION=//p' install.sh)
           (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
           # The section of this version in the changelog.
-          awk -v v="## ${GITHUB_REF_NAME#v}," 'index($0, "## ") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "fidus ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*
+          awk -v v="## $version," 'index($0, "## ") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md > notes.md
+          gh release create "v$version" --target "$GITHUB_SHA" --title "fidus $version" --notes-file notes.md dist/*
 
   # Installs what was just published, the way the README says.
   installed:
@@ -123,7 +123,8 @@ jobs:
           path: src
       - name: Script
         run: |
-          curl -sSfL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/install.sh" | sh
+          curl -sSfL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" | sh | tee log
+          grep -q "Downloading fidus" log # not built from source
           cargo fidus --config src/examples/fidus.toml gate
           cp -r ~/.local/share/fidus/verus verus
           sh src/install.sh --uninstall

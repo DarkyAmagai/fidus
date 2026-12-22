@@ -87,7 +87,7 @@ Everything is in English now, and there are more ways to install it. A project m
 | `contrato`, `pieza`, `intento`, `ms_verificar`, `respuesta` | `contract`, `piece`, `attempt`, `verify_ms`, `response` |
 | `formato`, `se_rinde` | `malformed`, `gave_up` |
 
-**New ways to install**: `install.sh`, prebuilt binaries and `cargo binstall`, Docker, a GitHub Action, and an overlay for Nix. ARM Linux and macOS are supported.
+**New ways to install**: `install.sh`, Docker, a GitHub Action, and an overlay for Nix. ARM Linux and macOS are supported.
 
 ## 0.1.0, December 22, 2026
 
