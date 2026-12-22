@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::contract::{Contract, Piece};
 use crate::process;
@@ -18,7 +18,9 @@ use crate::verus::{Verdict, Verus};
 
 const GUIDE: &str = include_str!("../guide.md");
 /// This many identical failures in a row means it is no longer making progress.
-const STUCK: u32 = 3;
+const STUCK: usize = 3;
+/// How many attempts before the last one the AI gets to see, so it does not go back to them.
+const EARLIER: usize = 3;
 
 pub struct Options<'a> {
     /// How it appears in the log: the piece and its variant.
@@ -37,9 +39,59 @@ pub enum Outcome {
     GaveUp { attempts: u32, reason: String },
 }
 
-struct Previous {
+struct Attempt {
     proposal: String,
-    response: String,
+    response: Value,
+}
+
+impl Attempt {
+    /// What failed, without the line numbers: moving the code is not making progress.
+    fn failure(&self) -> Value {
+        let mut response = self.response.clone();
+        for error in list_in(&mut response, "errors") {
+            drop_line(error);
+            for location in list_in(error, "locations") {
+                drop_line(location);
+            }
+        }
+        response
+    }
+
+    /// One line per error.
+    fn summary(&self) -> String {
+        let Some(errors) = self.response["errors"].as_array() else {
+            return format!("- {}\n", self.response);
+        };
+        let mut text = String::new();
+        for error in errors {
+            let message = error["message"].as_str().or(error.as_str()).unwrap_or("?");
+            let locations = error["locations"].as_array().into_iter().flatten();
+            let at: Vec<&str> = std::iter::once(error)
+                .chain(locations)
+                .filter_map(|l| l["at"].as_str())
+                .collect();
+            text += &format!("- {message}");
+            if !at.is_empty() {
+                text += &format!(" ({})", at.join(", "));
+            }
+            text += "\n";
+        }
+        text
+    }
+}
+
+fn list_in<'a>(value: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+    let list = value.get_mut(key).and_then(Value::as_array_mut);
+    list.into_iter().flatten()
+}
+
+/// `body:3` -> `body`.
+fn drop_line(place: &mut Value) {
+    if let Some(at) = place.get_mut("at")
+        && let Some((part, _)) = at.as_str().and_then(|a| a.split_once(':'))
+    {
+        *at = part.into();
+    }
 }
 
 pub fn run(
@@ -51,15 +103,14 @@ pub fn run(
 ) -> Result<Outcome> {
     let contract = &project.contract;
     let mut log = open(options.log)?;
-    let mut previous: Option<Previous> = None;
-    let mut repeats = 0;
+    let mut history: Vec<Attempt> = Vec::new();
 
     for attempt in 1..=options.max_attempts {
         let gave_up = |reason: String| Outcome::GaveUp {
             attempts: attempt,
             reason,
         };
-        let prompt = write_prompt(contract, piece, sel, options.note, previous.as_ref());
+        let prompt = write_prompt(contract, piece, sel, options.note, &history);
         let mut command = Command::new("sh");
         command
             .args(["-c", options.ai])
@@ -124,39 +175,39 @@ pub fn run(
             });
         }
 
-        let response = serde_json::to_string_pretty(&response)?;
-        if let Some(a) = &previous {
-            if a.proposal == text {
-                return Ok(gave_up(
-                    "the AI sent exactly the same proposal again".into(),
-                ));
-            }
-            repeats = if a.response == response {
-                repeats + 1
-            } else {
-                0
-            };
-            if repeats + 1 >= STUCK {
-                return Ok(gave_up(format!(
-                    "{STUCK} attempts in a row with the same errors:\n{response}"
-                )));
-            }
+        if let Some(i) = history.iter().position(|a| a.proposal == text) {
+            return Ok(gave_up(format!(
+                "the AI sent exactly the same proposal as in attempt {}",
+                i + 1
+            )));
         }
-        previous = Some(Previous {
+        history.push(Attempt {
             proposal: text,
             response,
         });
+        let last = &history[history.len() - 1];
+        let failure = last.failure();
+        let same = history.iter().rev().take_while(|a| a.failure() == failure);
+        if same.count() >= STUCK {
+            return Ok(gave_up(format!(
+                "{STUCK} attempts in a row with the same errors:\n{:#}",
+                last.response
+            )));
+        }
     }
-    let last = previous.map(|a| a.response).unwrap_or_default();
+    let last = history.last().map(|a| format!("{:#}", a.response));
     Ok(Outcome::GaveUp {
         attempts: options.max_attempts,
-        reason: format!("out of attempts; the last failure was:\n{last}"),
+        reason: format!(
+            "out of attempts; the last failure was:\n{}",
+            last.unwrap_or_default()
+        ),
     })
 }
 
 /// What the AI receives: the guide, the contract and, after a first attempt, what failed.
 pub fn prompt(contract: &Contract, piece: &Piece, sel: &Selection, note: Option<&str>) -> String {
-    write_prompt(contract, piece, sel, note, None)
+    write_prompt(contract, piece, sel, note, &[])
 }
 
 fn write_prompt(
@@ -164,7 +215,7 @@ fn write_prompt(
     piece: &Piece,
     sel: &Selection,
     note: Option<&str>,
-    previous: Option<&Previous>,
+    history: &[Attempt],
 ) -> String {
     let mut text = GUIDE.to_string();
     text += "\n## Contract (you cannot change it)\n\n```rust\n";
@@ -181,11 +232,21 @@ fn write_prompt(
     if let Some(note) = note {
         text += &format!("\n## Also\n\n{note}\n");
     }
-    if let Some(a) = previous {
+    if let Some((last, earlier)) = history.split_last() {
+        let first = earlier.len().saturating_sub(EARLIER);
+        if !earlier.is_empty() {
+            text += "\n## Earlier attempts\n\nNone of these passed. Do not send them again.\n";
+        }
+        for (i, a) in earlier.iter().enumerate().skip(first) {
+            text += &format!("\nAttempt {}:\n\n```\n", i + 1);
+            text += &a.proposal;
+            text += "```\n\n";
+            text += &a.summary();
+        }
         text += "\n## Your previous attempt\n\n```\n";
-        text += &a.proposal;
+        text += &last.proposal;
         text += "```\n\n## Why it did not pass\n\n```json\n";
-        text += &a.response;
+        text += &format!("{:#}", last.response);
         text += "\n```\n";
     }
     text

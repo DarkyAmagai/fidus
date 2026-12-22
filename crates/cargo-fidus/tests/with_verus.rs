@@ -441,6 +441,22 @@ fn the_loop_fixes_gives_up_and_notices_when_it_is_stuck() {
             3,
             "same errors",
         ),
+        // The same failure three times, one line further down each time.
+        (
+            "echo '=== body'; seq $FIDUS_ATTEMPT | sed 's/.*/\\/\\/ note/'; echo 6",
+            Some(1),
+            "gave_up",
+            3,
+            "same errors",
+        ),
+        // Goes back to something that had already failed.
+        (
+            "echo \"=== body\n$((FIDUS_ATTEMPT % 2))\"",
+            Some(1),
+            "gave_up",
+            3,
+            "same proposal as in attempt 1",
+        ),
         (
             "echo \"=== body\n$FIDUS_ATTEMPT\"",
             Some(1),
@@ -488,4 +504,34 @@ fn the_loop_fixes_gives_up_and_notices_when_it_is_stuck() {
             });
         }
     });
+}
+
+#[test]
+fn the_ai_sees_what_it_already_tried() {
+    let folder = project();
+    let ai = "cat > prompt-$FIDUS_ATTEMPT; echo \"=== body\n10$FIDUS_ATTEMPT\"";
+    fidus(folder.path(), &["loop", "seven", "--ai", ai, "--max", "6"]);
+    let prompt =
+        |n: u32| std::fs::read_to_string(folder.path().join(format!("prompt-{n}"))).unwrap();
+    assert!(!prompt(2).contains("Earlier attempts"), "{}", prompt(2));
+    let third = prompt(3);
+    let (earlier, last) = third.split_once("## Your previous attempt").unwrap();
+    assert!(
+        earlier.contains("\n101\n") && !earlier.contains("\n102\n"),
+        "{third}"
+    );
+    assert!(
+        earlier.contains("postcondition not satisfied (body:1, contract)"),
+        "{third}"
+    );
+    assert!(
+        last.contains("\n102\n") && !last.contains("\n101\n"),
+        "{third}"
+    );
+    // Only the latest ones, so the prompt does not grow without end.
+    let sixth = prompt(6);
+    assert!(
+        sixth.contains("\n102\n") && !sixth.contains("\n101\n"),
+        "{sixth}"
+    );
 }
