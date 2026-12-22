@@ -20,7 +20,13 @@ pub struct Mutant {
 struct Edit {
     span: Range<usize>,
     line: usize,
-    new_text: String,
+    new: New,
+}
+
+enum New {
+    Text(String),
+    /// The same condition, the other way around.
+    Negated,
 }
 
 /// What follows these words, up to the block of the loop or function, is specification.
@@ -47,10 +53,14 @@ pub fn mutate(proposal: &Proposal) -> Result<Vec<Mutant>> {
         }
         for c in edits {
             let old = &text[c.span.clone()];
+            let new_text = match c.new {
+                New::Text(new_text) => new_text,
+                New::Negated => format!("!({old})"),
+            };
             let mutated = format!(
                 "{}{}{}",
                 &text[..c.span.start],
-                c.new_text,
+                new_text,
                 &text[c.span.end..]
             );
             let mut mutated_proposal = proposal.clone();
@@ -61,10 +71,10 @@ pub fn mutate(proposal: &Proposal) -> Result<Vec<Mutant>> {
             }
             mutants.push(Mutant {
                 at: format!("{part}:{}", c.line),
-                edit: if c.new_text.is_empty() {
+                edit: if new_text.is_empty() {
                     format!("remove `{old}`")
                 } else {
-                    format!("`{old}` to `{}`", c.new_text)
+                    format!("`{old}` to `{new_text}`")
                 },
                 proposal: mutated_proposal,
             });
@@ -159,11 +169,18 @@ fn code(tokens: &[TokenTree], edits: &mut Vec<Edit>) {
                 statement_start = true;
                 continue;
             }
-            // The type of a `let` is not code.
+            // The type of a `let` is not code, and it may have no value yet.
             "let" => {
-                let eq = (i..tokens.len()).find(|&j| punct(tokens.get(j)) == '=');
-                i = eq.unwrap_or(tokens.len()) + 1;
+                let semi = until_semicolon(tokens, i);
+                let eq = (i..semi).find(|&j| punct(tokens.get(j)) == '=');
+                i = eq.unwrap_or(semi) + 1;
+                statement_start = eq.is_none();
                 continue;
+            }
+            "if" => {
+                if let Some(end) = condition(tokens, i + 1) {
+                    push_new(&tokens[i + 1], &tokens[end - 1], New::Negated, edits);
+                }
             }
             "Ghost" | "Tracked" => {
                 i += 2;
@@ -190,13 +207,14 @@ fn code(tokens: &[TokenTree], edits: &mut Vec<Edit>) {
                 statement_start = g.delimiter() == Delimiter::Brace;
             }
             TokenTree::Literal(l) => {
-                let text = l.to_string();
-                let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit());
-                if let Ok(n) = digits.parse::<u64>()
-                    && let Some(next) = n.checked_add(1)
-                {
-                    push_edit(&tokens[i], &tokens[i], &next.to_string(), edits);
+                if let Some(next) = next_number(&l.to_string()) {
+                    push_edit(&tokens[i], &tokens[i], &next, edits);
                 }
+            }
+            // An attribute only helps the prover.
+            TokenTree::Punct(p) if p.as_char() == '#' => {
+                i += usize::from(punct(tokens.get(i + 1)) == '!') + 1;
+                statement_start = true;
             }
             TokenTree::Punct(p) if p.as_char() == ';' => statement_start = true,
             TokenTree::Punct(_) => i = operator(tokens, i, edits),
@@ -210,8 +228,64 @@ fn negated(b: &str) -> &'static str {
     if b == "true" { "false" } else { "true" }
 }
 
-/// Joins the characters of an operator and swaps it for its neighbour. Returns the last one.
-fn operator(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) -> usize {
+/// `0x0F_u8` -> `16u8`. Nothing if it is not a whole number.
+fn next_number(text: &str) -> Option<String> {
+    const TYPES: &[&str] = &[
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+    ];
+    let suffix = TYPES.iter().find(|t| text.ends_with(**t)).unwrap_or(&"");
+    let digits = text.strip_suffix(suffix)?.replace('_', "");
+    let (digits, base) = match digits.get(..2) {
+        Some("0x") => (&digits[2..], 16),
+        Some("0o") => (&digits[2..], 8),
+        Some("0b") => (&digits[2..], 2),
+        _ => (digits.as_str(), 10),
+    };
+    let next = u128::from_str_radix(digits, base).ok()?.checked_add(1)?;
+    Some(format!("{next}{suffix}"))
+}
+
+/// Where the condition of an `if` or of a `match` arm ends. Nothing if it is a pattern, or a lone
+/// `==` or `!=`, which is already negated by swapping the operator.
+fn condition(tokens: &[TokenTree], from: usize) -> Option<usize> {
+    let mut operators = Vec::new();
+    let mut i = from;
+    while i < tokens.len() {
+        match &tokens[i] {
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => break,
+            TokenTree::Ident(w) if *w == "let" => return None,
+            TokenTree::Punct(_) => {
+                let (text, end) = symbol(tokens, i);
+                if text == "=>" {
+                    break;
+                }
+                operators.push(text);
+                i = end;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let has = |wanted: [&str; 2]| operators.iter().any(|o| wanted.contains(&o.as_str()));
+    let lone_comparison = has(["==", "!="]) && !has(["&&", "||"]);
+    (i > from && i < tokens.len() && !lone_comparison).then_some(i)
+}
+
+/// Whether what comes before makes `*` and `&` take two operands.
+fn after_operand(tokens: &[TokenTree], i: usize) -> bool {
+    const NO: &[&str] = &[
+        "return", "break", "if", "while", "match", "in", "else", "mut",
+    ];
+    match i.checked_sub(1).map(|before| &tokens[before]) {
+        Some(TokenTree::Literal(_)) => true,
+        Some(TokenTree::Ident(w)) => !NO.contains(&w.to_string().as_str()),
+        Some(TokenTree::Group(g)) => g.delimiter() != Delimiter::Brace,
+        _ => false,
+    }
+}
+
+/// Joins the characters of an operator. Returns the place of the last one too.
+fn symbol(tokens: &[TokenTree], i: usize) -> (String, usize) {
     let mut text = String::new();
     let mut end = i;
     while let Some(TokenTree::Punct(p)) = tokens.get(end) {
@@ -221,7 +295,12 @@ fn operator(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) -> usize {
         }
         end += 1;
     }
-    let end = end.min(tokens.len() - 1);
+    (text, end.min(tokens.len() - 1))
+}
+
+/// Swaps an operator for its neighbour. Returns the place of its last character.
+fn operator(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) -> usize {
+    let (text, end) = symbol(tokens, i);
     // `Vec::<u8>` and `&'a` are not operators.
     let generic = i >= 1 && punct(tokens.get(i - 1)) == ':' || text.starts_with("::");
     let new_text = match text.as_str() {
@@ -238,25 +317,45 @@ fn operator(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) -> usize {
         "-" => "+",
         "+=" => "-=",
         "-=" => "+=",
+        "*" if after_operand(tokens, i) => "+",
         "/" => "*",
         "%" => "/",
+        "*=" => "+=",
+        "/=" => "*=",
+        "%=" => "/=",
+        "&" if after_operand(tokens, i) => "|",
         "|" => "&",
+        "^" => "|",
+        "&=" => "|=",
+        "|=" => "&=",
+        "^=" => "|=",
         "<<" => ">>",
         ">>" => "<<",
+        "<<=" => ">>=",
+        ">>=" => "<<=",
+        // `a[i..]` and the `..` of a pattern have nothing after them.
+        ".." if end + 1 < tokens.len() && !matches!(punct(tokens.get(end + 1)), ',') => "..=",
+        "..=" => "..",
         _ => return end,
     };
     push_edit(&tokens[i], &tokens[end], new_text, edits);
     end
 }
 
-/// `x = ..;` and `a.b(..);` can be removed and the program still makes sense.
+/// `x = ..;`, `a.b(..);` and an early `return ..` can be removed and the program still makes sense.
 fn remove(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) {
-    const NO: &[&str] = &[
-        "return", "break", "continue", "if", "while", "match", "loop", "for", "fn",
-    ];
-    let end = until_semicolon(tokens, i);
-    if end == tokens.len() || NO.contains(&word(tokens.get(i)).as_str()) {
+    const NO: &[&str] = &["if", "while", "match", "loop", "for", "fn"];
+    const EXITS: &[&str] = &["return", "break", "continue"];
+    let here = word(tokens.get(i));
+    let mut end = until_semicolon(tokens, i);
+    if NO.contains(&here.as_str()) {
         return;
+    }
+    if end == tokens.len() {
+        if !EXITS.contains(&here.as_str()) {
+            return;
+        }
+        end -= 1;
     }
     let blocks = tokens[i..end]
         .iter()
@@ -267,10 +366,14 @@ fn remove(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) {
 }
 
 fn push_edit(from: &TokenTree, to: &TokenTree, new_text: &str, edits: &mut Vec<Edit>) {
+    push_new(from, to, New::Text(new_text.to_string()), edits);
+}
+
+fn push_new(from: &TokenTree, to: &TokenTree, new: New, edits: &mut Vec<Edit>) {
     edits.push(Edit {
         span: from.span().byte_range().start..to.span().byte_range().end,
         line: from.span().start().line,
-        new_text: new_text.to_string(),
+        new,
     });
 }
 
@@ -310,6 +413,75 @@ Vec::<u8>::new()";
                 "`+=` to `-=`",
                 "`1` to `2`",
             ]
+        );
+    }
+
+    #[test]
+    fn negates_whole_conditions_and_removes_exits() {
+        let body = "if found { return i; }
+if a < b && c { break }
+if a == b { continue; }
+if let Some(x) = y { f(x) }
+match z { Some(n) if n.ok() => 1, _ => n }";
+        assert_eq!(
+            edits("", body),
+            [
+                "`found` to `!(found)`",
+                "remove `return i;`",
+                "`a < b && c` to `!(a < b && c)`",
+                "`<` to `<=`",
+                "`&&` to `||`",
+                "remove `break`",
+                "`==` to `!=`",
+                "remove `continue;`",
+                "`n.ok()` to `!(n.ok())`",
+                "`1` to `2`",
+            ]
+        );
+    }
+
+    #[test]
+    fn changes_products_bits_ranges_and_numbers_of_any_type() {
+        assert_eq!(
+            edits(
+                "",
+                "f(w as u64 * h, *p, &q, a & 0x7f, 5u8 ^ 1_000, 2.5, \"3\"); d *= *p; x <<= n"
+            ),
+            [
+                "remove `f(w as u64 * h, *p, &q, a & 0x7f, 5u8 ^ 1_000, 2.5, \"3\");`",
+                "`*` to `+`",
+                "`&` to `|`",
+                "`0x7f` to `128`",
+                "`5u8` to `6u8`",
+                "`^` to `|`",
+                "`1_000` to `1001`",
+                "remove `d *= *p;`",
+                "`*=` to `+=`",
+                "`<<=` to `>>=`",
+            ]
+        );
+        assert_eq!(
+            edits("", "for i in a..b { g(v[c..], h..=k) }"),
+            ["`..` to `..=`", "`..=` to `..`"]
+        );
+    }
+
+    #[test]
+    fn a_let_without_a_value_does_not_hide_what_follows() {
+        assert_eq!(
+            edits("", "let r: Vec<u8>;\nif a == b { r = c; }"),
+            ["`==` to `!=`", "remove `r = c;`"]
+        );
+    }
+
+    #[test]
+    fn attributes_are_not_code() {
+        assert_eq!(
+            edits(
+                "",
+                "#![verifier::rlimit(20)]\n#[verifier::loop_isolation(false)]\ni += a;"
+            ),
+            ["remove `i += a;`", "`+=` to `-=`"]
         );
     }
 

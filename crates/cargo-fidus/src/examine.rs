@@ -38,6 +38,8 @@ pub enum Defect {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Mutants {
+    /// How many could be planted. If there are too many, only some are tried.
+    pub possible: usize,
     pub rejected: usize,
     /// Not valid Rust, or not decided: they count neither for nor against.
     pub uncounted: usize,
@@ -134,7 +136,10 @@ impl Bench<'_> {
             let assembled = self.project.assemble_for(piece, &m.proposal, sel);
             Ok(self.cache.verify(self.verus, &assembled)?.0)
         })?;
-        let mut tally = Mutants::default();
+        let mut tally = Mutants {
+            possible: all.len(),
+            ..Mutants::default()
+        };
         for (m, v) in sampled.iter().zip(verdicts) {
             match v {
                 Verdict::Proved { .. } => {

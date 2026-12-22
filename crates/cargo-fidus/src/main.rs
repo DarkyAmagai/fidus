@@ -449,6 +449,13 @@ fn print_exam(project: &Project, exam: &Exam) -> Result<()> {
             m.survivors.len(),
             m.uncounted
         );
+        let tried = m.rejected + m.survivors.len() + m.uncounted;
+        if tried < m.possible {
+            println!(
+                "  only {tried} of {} possible bugs tried: raise `--mutants` for the rest",
+                m.possible
+            );
+        }
         for survivor in &m.survivors {
             println!("  ! let through {survivor}");
         }

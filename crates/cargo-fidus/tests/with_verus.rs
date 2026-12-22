@@ -387,6 +387,12 @@ fn examine_warns_when_the_contract_asks_for_little() {
     ] {
         assert!(text.contains(warning), "{warning}\n{text}");
     }
+    assert!(!text.contains("possible bugs"), "{text}");
+
+    // Trying only some of them is said out loud.
+    let output = fidus(folder.path(), &["examine", "--mutants", "2"]);
+    let text = self::text(&output);
+    assert!(text.contains("only 2 of 4 possible bugs tried"), "{text}");
 }
 
 #[test]
