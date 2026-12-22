@@ -513,32 +513,37 @@ fn the_loop_fixes_gives_up_and_notices_when_it_is_stuck() {
 }
 
 #[test]
-fn the_ai_sees_what_it_already_tried() {
+fn the_ai_sees_what_it_already_tried_but_not_all_of_it_again() {
     let folder = project();
-    let ai = "cat > prompt-$FIDUS_ATTEMPT; echo \"=== body\n10$FIDUS_ATTEMPT\"";
-    fidus(folder.path(), &["loop", "seven", "--ai", ai, "--max", "6"]);
+    let ai = r#"cat > prompt-$FIDUS_ATTEMPT
+        if [ $FIDUS_ATTEMPT = 3 ]; then echo oops; exit; fi
+        printf '=== helpers\npub proof fn same() {}\n=== body\n10%s\n' $FIDUS_ATTEMPT"#;
+    fidus(folder.path(), &["loop", "seven", "--ai", ai, "--max", "8"]);
     let prompt =
         |n: u32| std::fs::read_to_string(folder.path().join(format!("prompt-{n}"))).unwrap();
     assert!(!prompt(2).contains("Earlier attempts"), "{}", prompt(2));
-    let third = prompt(3);
-    let (earlier, last) = third.split_once("## Your previous attempt").unwrap();
-    assert!(
-        earlier.contains("\n101\n") && !earlier.contains("\n102\n"),
-        "{third}"
-    );
-    assert!(
-        earlier.contains("postcondition not satisfied (body:1, contract)"),
-        "{third}"
-    );
-    assert!(
-        last.contains("\n102\n") && !last.contains("\n101\n"),
-        "{third}"
-    );
+
+    let fifth = prompt(5);
+    let (earlier, previous) = fifth.split_once("## Your previous attempt").unwrap();
+    let (_, earlier) = earlier.split_once("## Earlier attempts").unwrap();
+    for expected in [
+        "Attempt 1.\n\nIt failed with:\n\n- postcondition not satisfied `101` `ensures r == 7,`\n",
+        "Attempt 2 changed:\n\n```diff\n- 101\n+ 102\n```\n",
+        "Attempt 3.\n\nIt failed with:\n\n- missing the section `=== body`\n",
+        // Against the last one that could be read.
+        "Attempt 4 changed:\n\n```diff\n- 102\n+ 104\n```\n",
+    ] {
+        assert!(earlier.contains(expected), "{expected}\n{fifth}");
+    }
+    assert!(!earlier.contains("fn same"), "{fifth}");
+    assert_eq!(previous.matches("fn same").count(), 1, "{fifth}");
+    assert!(previous.contains("\n104\n"), "{fifth}");
+
     // Only the latest ones, so the prompt does not grow without end.
-    let sixth = prompt(6);
+    let eighth = prompt(8);
     assert!(
-        sixth.contains("\n102\n") && !sixth.contains("\n101\n"),
-        "{sixth}"
+        eighth.contains("Attempt 2 changed") && !eighth.contains("Attempt 1."),
+        "{eighth}"
     );
 }
 
@@ -603,7 +608,7 @@ fn edits_go_through_the_same_filter() {
 #[test]
 fn a_mistake_in_the_syntax_comes_with_what_to_write() {
     const SUBSET: &str = "vstd::seq_lib::lemma_len_subset(Set::<int>::empty(), Set::empty());";
-    for (helpers, body, expected) in [
+    let cases = [
         ("", "assert(0 <= 3u64 as int < 7); 7", "(i as int) < n"),
         (
             "",
@@ -637,12 +642,19 @@ fn a_mistake_in_the_syntax_comes_with_what_to_write() {
             "let v = vec![7u64]; proof { v@.lemma_multiset_no_duplicates(); } v[0]",
             "lemma_multiset_has_no_duplicates",
         ),
-    ] {
-        let (code, json) = propose(helpers, body);
-        assert_eq!(code, Some(1), "{body}: {json}");
-        let note = json["errors"][0]["notes"][0].as_str().unwrap_or("");
-        assert!(note.contains(expected), "{body}: {json}");
-    }
+    ];
+    std::thread::scope(|s| {
+        for half in cases.chunks(5) {
+            s.spawn(move || {
+                for (helpers, body, expected) in half {
+                    let (code, json) = propose(helpers, body);
+                    assert_eq!(code, Some(1), "{body}: {json}");
+                    let note = json["errors"][0]["notes"][0].as_str().unwrap_or("");
+                    assert!(note.contains(expected), "{body}: {json}");
+                }
+            });
+        }
+    });
 }
 
 #[test]

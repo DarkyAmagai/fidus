@@ -20,8 +20,11 @@ use crate::verus::{Verdict, Verus};
 const GUIDE: &str = include_str!("../guide.md");
 /// This many identical failures in a row means it is no longer making progress.
 const STUCK: usize = 3;
-/// How many attempts before the last one the AI gets to see, so it does not go back to them.
-const EARLIER: usize = 3;
+/// How many attempts before the previous one the AI gets a summary of.
+const EARLIER: usize = 5;
+/// How many lines a summary has at most for each thing it lists, and how long they can be.
+const SHOWN: usize = 6;
+const WIDTH: usize = 100;
 
 /// Only from the second attempt on: before that there is nothing to edit.
 const EDITS: &str = "
@@ -79,26 +82,53 @@ impl Attempt {
         response
     }
 
-    /// One line per error.
+    /// One line per error, with the code instead of its line number: the AI no longer sees that text.
     fn summary(&self) -> String {
         let Some(errors) = self.response["errors"].as_array() else {
             return format!("- {}\n", self.response);
         };
-        let mut text = String::new();
-        for error in errors {
+        let lines = errors.iter().map(|error| {
             let message = error["message"].as_str().or(error.as_str()).unwrap_or("?");
-            let locations = error["locations"].as_array().into_iter().flatten();
-            let at: Vec<&str> = std::iter::once(error)
-                .chain(locations)
-                .filter_map(|l| l["at"].as_str())
-                .collect();
-            text += &format!("- {message}");
-            if !at.is_empty() {
-                text += &format!(" ({})", at.join(", "));
+            let codes = error["locations"].as_array().into_iter().flatten();
+            let codes = codes.filter_map(|l| l["code"].as_str());
+            let mut line = format!("- {}", one_line(message));
+            for code in codes.filter(|c| !c.is_empty()) {
+                line += &format!(" `{}`", one_line(code));
             }
-            text += "\n";
-        }
-        text
+            line
+        });
+        shorten(lines)
+    }
+
+    /// The lines that are not in both.
+    fn changes(&self, before: &Self) -> String {
+        let only_in = |sign: &str, a: &Self, b: &Self| {
+            let mut other: Vec<&str> = b.text.lines().map(str::trim).collect();
+            let lines = a.text.lines().map(str::trim).filter(|line| {
+                let common = other.iter().position(|o| o == line);
+                common.map(|i| other.swap_remove(i)).is_none() && !line.is_empty()
+            });
+            shorten(lines.map(|line| format!("{sign} {}", one_line(line))))
+        };
+        only_in("-", before, self) + &only_in("+", self, before)
+    }
+}
+
+/// At most `SHOWN` lines.
+fn shorten(lines: impl Iterator<Item = String>) -> String {
+    let lines: Vec<String> = lines.collect();
+    let mut text: String = lines.iter().take(SHOWN).map(|l| format!("{l}\n")).collect();
+    if lines.len() > SHOWN {
+        text += &format!("(and {} more)\n", lines.len() - SHOWN);
+    }
+    text
+}
+
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(WIDTH) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
     }
 }
 
@@ -282,16 +312,29 @@ fn follow_up(history: &[Attempt]) -> String {
     // If the last answer could not be read, the edits still apply to the one before it.
     let editable = history.iter().rposition(|a| a.proposal.is_some());
     let previous = editable.unwrap_or(history.len() - 1);
-    let earlier = &history[..previous];
-    if !earlier.is_empty() {
-        text += "\n## Earlier attempts\n\nNone of these passed. Do not send them again.\n";
+    // Only the previous one goes whole, because the edits need it. The rest is there so the AI does
+    // not go back to what already failed.
+    let first = previous.saturating_sub(EARLIER);
+    let mut before: Option<&Attempt> = None;
+    if previous > 0 {
+        text += "\n## Earlier attempts\n\nNone of these passed. Do not go back to them.\n";
     }
-    let first = earlier.len().saturating_sub(EARLIER);
-    for (i, a) in earlier.iter().enumerate().skip(first) {
-        text += &format!("\nAttempt {}:\n\n```\n", i + 1);
-        text += &a.text;
-        text += "```\n\n";
-        text += &a.summary();
+    for (i, a) in history[..=previous].iter().enumerate() {
+        let changes = before
+            .filter(|_| a.proposal.is_some())
+            .map(|b| format!(" changed:\n\n```diff\n{}```\n", a.changes(b)));
+        if a.proposal.is_some() {
+            before = Some(a);
+        }
+        if previous == 0 || i < first {
+            continue;
+        }
+        text += &format!("\nAttempt {}", i + 1);
+        text += changes.as_deref().unwrap_or(".\n");
+        // Why the previous one failed comes next, in full.
+        if i < previous {
+            text += &format!("\nIt failed with:\n\n{}", a.summary());
+        }
     }
     let mut show = |title: &str, a: &Attempt| {
         text += &format!("\n## {title}\n\n```\n{}\n```\n", a.text.trim_end());

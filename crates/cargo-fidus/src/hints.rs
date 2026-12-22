@@ -206,6 +206,11 @@ impl Names {
         let mut names = BTreeSet::new();
         let mut i = 0;
         while i < vir.len() {
+            // Most of it is something else, and there are 40 MB.
+            if vir[i] != b'v' && vir[i] != MODULE {
+                i += 1;
+                continue;
+            }
             let path = if vir[i..].starts_with(b"vstd::") {
                 let part = |b: &u8| b.is_ascii_alphanumeric() || b"_:".contains(b);
                 let end = vir[i..].iter().position(|b| !part(b));
