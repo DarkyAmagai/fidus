@@ -598,3 +598,62 @@ fn edits_go_through_the_same_filter() {
         assert_eq!(last["response"]["verdict"], "cheat", "{last}");
     }
 }
+
+/// The mistakes an AI makes most often in the syntax of Verus, with what Verus really answers.
+#[test]
+fn a_mistake_in_the_syntax_comes_with_what_to_write() {
+    const SUBSET: &str = "vstd::seq_lib::lemma_len_subset(Set::<int>::empty(), Set::empty());";
+    for (helpers, body, expected) in [
+        ("", "assert(0 <= 3u64 as int < 7); 7", "(i as int) < n"),
+        (
+            "",
+            "assert(forall|a: int, b: int| 0 < a < b ==> a + 1 < b + 1); 7",
+            "#![trigger s[i], s[j]]",
+        ),
+        (
+            "",
+            "proof { let s: Set<int> = Set::new(|i: int| i > 0); } 7",
+            "`ISet::new(f)`",
+        ),
+        (
+            "proof fn a() {}",
+            "proof { ai_seven::a(); } 7",
+            "with `pub`",
+        ),
+        ("pub proof fn a() {}", "proof { a(); } 7", "`ai_seven::a`"),
+        ("", "proof { ai_seven::a(); } 7", "no `=== helpers`"),
+        (
+            "",
+            "proof { let s = seq![1int]; vstd::seq_lib::unique_seq_to_set(s); } 7",
+            "`x.unique_seq_to_set(...)` where `x` is a `Seq`",
+        ),
+        (
+            "",
+            &format!("proof {{ {SUBSET} }} 7"),
+            "`vstd::set_lib::lemma_len_subset`",
+        ),
+        (
+            "",
+            "let v = vec![7u64]; proof { v@.lemma_multiset_no_duplicates(); } v[0]",
+            "lemma_multiset_has_no_duplicates",
+        ),
+    ] {
+        let (code, json) = propose(helpers, body);
+        assert_eq!(code, Some(1), "{body}: {json}");
+        let note = json["errors"][0]["notes"][0].as_str().unwrap_or("");
+        assert!(note.contains(expected), "{body}: {json}");
+    }
+}
+
+#[test]
+fn rustc_advice_says_what_to_write() {
+    let (_, json) = propose("", "proof { let s = set_int_range(0, 3); } 7");
+    let notes = json["errors"][0]["notes"].to_string();
+    assert!(
+        notes.contains("`use vstd::set_lib::set_int_range;`"),
+        "{json}"
+    );
+    // That path would not exist where the result gets compiled.
+    let (_, json) = propose("pub proof fn a() {}", "proof { a(); } 7");
+    assert!(!json.to_string().contains("use crate::"), "{json}");
+}

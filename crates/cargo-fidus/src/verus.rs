@@ -76,6 +76,27 @@ struct Diagnostic {
     children: Vec<Diagnostic>,
 }
 
+impl Diagnostic {
+    /// Advice such as "consider importing this function" is of no use without what to write.
+    fn into_note(self) -> Option<String> {
+        let write: Vec<&str> = self
+            .spans
+            .iter()
+            .filter_map(|s| s.suggested_replacement.as_deref())
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .collect();
+        // The proof lives in a crate that is not the one where the result gets compiled.
+        if self.message.is_empty() || write.iter().any(|r| r.starts_with("use crate::")) {
+            return None;
+        }
+        if write.is_empty() {
+            return Some(self.message);
+        }
+        Some(format!("{}: `{}`", self.message, write.join("`, `")))
+    }
+}
+
 #[derive(Deserialize)]
 struct Span {
     file_name: String,
@@ -84,6 +105,7 @@ struct Span {
     line_end: usize,
     column_end: usize,
     label: Option<String>,
+    suggested_replacement: Option<String>,
     #[serde(default)]
     text: Vec<Line>,
 }
@@ -163,6 +185,11 @@ impl Verus {
             self.version
         );
         Ok(())
+    }
+
+    /// Where this Verus keeps what it knows about vstd.
+    pub fn vstd(&self) -> PathBuf {
+        self.program.with_file_name("vstd.vir")
     }
 
     /// Covers everything that decides a verdict besides the file: Verus with Z3 and vstd, byte by
@@ -303,8 +330,7 @@ fn read_failures(stderr: &str, assembled: &Assembled) -> Vec<Failure> {
             let mut notes: Vec<String> = d
                 .children
                 .into_iter()
-                .map(|h| h.message)
-                .filter(|m| !m.is_empty())
+                .filter_map(Diagnostic::into_note)
                 .collect();
             if ran_out(&d.message) {
                 notes.push(RAN_OUT_ADVICE.to_string());

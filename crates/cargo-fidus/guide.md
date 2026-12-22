@@ -14,9 +14,9 @@ Only text with these sections, each on its own line:
 (what goes between the braces of the function, without the braces)
 ```
 
-Helpers get their own module. From the body you call them with `ai_NAME::helper(...)`, where
-`NAME` is your function as it appears in its signature. Inside the helpers you can already use
-everything the contract defines.
+Helpers get their own module, so all of them have to be `pub`. From the body you call them with
+`ai_NAME::helper(...)`, where `NAME` is your function as it appears in its signature. Inside the
+helpers you can already use everything the contract defines.
 
 If you believe the contract is impossible to meet, do not look for a way around it:
 
@@ -42,6 +42,9 @@ If you believe the contract is impossible to meet, do not look for a way around 
 - Use `while` with `usize` indices. Compare `String` values with `==` between two `String`s; in
   proofs, compare their view, `s@`.
 - Inside `proof { }` and `assert` there is only mathematics: `int`, `Seq`, `forall`, `exists`.
+- Put a cast in parentheses before `<`: `0 <= (i as int) < n`. Without them it does not compile.
+- A trigger is a call or an index, `f(i)` or `s[i]`, and together they mention every variable:
+  `forall|i: int, j: int| #![trigger s[i], s[j]] ...`.
 - When a proof fails, add `assert(...)` steps in between to see which one is missing.
 - `v@.len()` has no limit. To keep `i + k` from overflowing, the `invariant` has to tie it to a
   `usize`: `let total = v.len();` and `total == v@.len()`.

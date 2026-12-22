@@ -3,6 +3,7 @@ mod cache;
 mod config;
 mod contract;
 mod examine;
+mod hints;
 mod mutants;
 mod parallel;
 mod process;

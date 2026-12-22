@@ -99,7 +99,7 @@ const FORBIDDEN: &[(&str, &str)] = &[
 
 /// The only parts of `vstd` that may be used. Locks and threads are out (Verus accepts them even
 /// if they wait forever), and so are pointers and anything that touches the system.
-const VSTD: &[&str] = &[
+pub const VSTD: &[&str] = &[
     "arithmetic",
     "array",
     "bits",
@@ -314,12 +314,19 @@ impl Proposal {
                 Ok(tokens) => scan(part, tokens, &mut cheats),
                 Err(e) => cheats.push(Cheat {
                     at: format!("{part}:{}", e.span().start().line),
-                    message: "cannot be read: there are unclosed braces, quotes or comments".into(),
+                    message: format!(
+                        "cannot be read: a bracket, quote or comment does not match from here: {}",
+                        line_of(text, e.span().start().line)
+                    ),
                 }),
             }
         }
         cheats
     }
+}
+
+fn line_of(text: &str, line: usize) -> &str {
+    text.lines().nth(line - 1).unwrap_or("").trim()
 }
 
 /// The words in a text, comments included: here an extra one is harmless and a missing one is not.
@@ -450,6 +457,11 @@ mod tests {
         for malo in ["} fn other() {", "/* open", "\"open", "r#\"open\""] {
             assert_eq!(cheats(malo).len(), 1, "{malo}");
         }
+        let [unmatched] = &cheats("let a = 1;\n  f((a)) );\nb")[..] else {
+            panic!()
+        };
+        assert_eq!(unmatched.at, "body:2");
+        assert!(unmatched.message.ends_with(": f((a)) );"), "{unmatched:?}");
     }
 
     #[test]
