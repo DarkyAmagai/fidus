@@ -11,9 +11,130 @@ use anyhow::{Context, Result, bail, ensure};
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use sha2::{Digest, Sha256};
 
-use crate::proposal::{Proposal, words};
+use crate::proposal::{Proposal, pub_fns, words};
 
 const HOLE: &str = "//@body";
+
+/// Names from the Rust/Verus prelude and Verus clauses that a helper must never shadow.
+const PRELUDE: &[&str] = &[
+    // Rust prelude
+    "Copy",
+    "Send",
+    "Sized",
+    "Sync",
+    "Unpin",
+    "Drop",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "Box",
+    "ToOwned",
+    "Clone",
+    "PartialEq",
+    "PartialOrd",
+    "Eq",
+    "Ord",
+    "AsRef",
+    "AsMut",
+    "Into",
+    "From",
+    "Default",
+    "Iterator",
+    "Extend",
+    "IntoIterator",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "Option",
+    "Some",
+    "None",
+    "Result",
+    "Ok",
+    "Err",
+    "String",
+    "ToString",
+    "Vec",
+    "TryFrom",
+    "TryInto",
+    "FromIterator",
+    "drop",
+    "size_of",
+    "align_of",
+    "min",
+    "max",
+    "std",
+    "core",
+    "alloc",
+    // Verus / vstd prelude and clauses
+    "Seq",
+    "Set",
+    "ISet",
+    "Map",
+    "IMap",
+    "Multiset",
+    "Ghost",
+    "Tracked",
+    "int",
+    "nat",
+    "real",
+    "spec_fn",
+    "FnSpec",
+    "View",
+    "DeepView",
+    "assert",
+    "assume",
+    "admit",
+    "requires",
+    "ensures",
+    "decreases",
+    "recommends",
+    "returns",
+    "invariant",
+    "invariant_except_break",
+    "invariant_ensures",
+    "opens_invariants",
+    "no_unwind",
+    "choose",
+    "forall",
+    "exists",
+    "equal",
+    "ext_equal",
+    "ext_equal_deep",
+    "imply",
+    "old",
+    "final",
+    "arbitrary",
+    "unreached",
+    "proof_from_false",
+    "trigger",
+    "with_triggers",
+    "is_variant",
+    "get_variant_field",
+    "spec_affirm",
+    "reveal",
+    "reveal_with_fuel",
+    "hide",
+    "broadcast",
+    "calc",
+    "seq",
+    "set",
+    "map",
+    "vec",
+    "matches",
+    "abs",
+    "clamp",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "rem",
+    "vstd",
+    "builtin",
+    "verus_builtin",
+    "super",
+    "self",
+    "Self",
+    "crate",
+];
 
 pub struct Piece {
     pub name: String,
@@ -193,6 +314,16 @@ impl Contract {
         format!("{}    {HOLE}\n{}", piece.before, piece.after)
     }
 
+    /// Every word appearing anywhere in the contract (preamble, epilogue, signatures, clauses).
+    fn all_words(&self) -> BTreeSet<String> {
+        let mut all = self.common_words();
+        for piece in &self.pieces {
+            all.extend(words(&piece.before));
+            all.extend(words(&piece.after));
+        }
+        all
+    }
+
     /// Joins the contract with the proposals. Pieces without a proposal are left out.
     /// The line ranges (starting at 1) are those of `target`.
     pub fn assemble<'a>(
@@ -200,6 +331,7 @@ impl Contract {
         proposal_of: impl Fn(&str) -> Option<&'a Proposal>,
         target: &str,
     ) -> Assembled {
+        let reserved = self.all_words();
         let mut text = self.preamble.clone();
         let (mut body, mut helpers) = (0..0, 0..0);
         let mut pieces = Vec::new();
@@ -210,7 +342,12 @@ impl Contract {
             pieces.push(piece.name.clone());
             text += "\n";
             text += &piece.before;
-            let body_lines = append(&mut text, &proposal.body);
+            let imports = helper_imports(&proposal.helpers, &proposal.body, &reserved);
+            let body_lines = if imports.is_empty() {
+                append(&mut text, &proposal.body)
+            } else {
+                append_with_imports(&mut text, &proposal.body, &piece.name, &imports)
+            };
             text += &piece.after;
             let mut helper_lines = 0..0;
             if !proposal.helpers.trim().is_empty() {
@@ -235,6 +372,108 @@ impl Contract {
             pieces,
         }
     }
+}
+
+/// Public helper function names that `body` uses unqualified and that do not collide with the
+/// contract or the Rust/Verus prelude.
+fn helper_imports(helpers: &str, body: &str, reserved: &BTreeSet<String>) -> Vec<String> {
+    if helpers.trim().is_empty() {
+        return Vec::new();
+    }
+    let candidates = pub_fns(helpers);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let used = unqualified_idents(body);
+    candidates
+        .into_iter()
+        .filter(|name| {
+            used.contains(name) && !reserved.contains(name) && !PRELUDE.contains(&name.as_str())
+        })
+        .collect()
+}
+
+/// Identifiers in `text` that appear without a leading `::` or `.`.
+fn unqualified_idents(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    if let Ok(tokens) = text.parse::<TokenStream>() {
+        collect_unqualified(tokens, &mut found);
+    }
+    found
+}
+
+fn collect_unqualified(tokens: TokenStream, found: &mut BTreeSet<String>) {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Ident(ident) => {
+                let after_dot =
+                    i > 0 && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == '.');
+                let after_colons = i > 1
+                    && matches!(&tokens[i - 1], TokenTree::Punct(p) if p.as_char() == ':')
+                    && matches!(&tokens[i - 2], TokenTree::Punct(p) if p.as_char() == ':');
+                if !after_dot && !after_colons {
+                    found.insert(ident.to_string());
+                }
+            }
+            TokenTree::Group(g) => collect_unqualified(g.stream(), found),
+            _ => {}
+        }
+    }
+}
+
+/// Byte offset right after any leading `#![...]` inner attributes in `body`.
+fn inner_attrs_end(body: &str) -> usize {
+    let Ok(tokens) = body.parse::<TokenStream>() else {
+        return 0;
+    };
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut i = 0;
+    let mut end = 0;
+    while let Some(
+        [
+            TokenTree::Punct(hash),
+            TokenTree::Punct(bang),
+            TokenTree::Group(bracket),
+        ],
+    ) = tokens.get(i..i + 3)
+        && hash.as_char() == '#'
+        && bang.as_char() == '!'
+        && bracket.delimiter() == Delimiter::Bracket
+    {
+        end = bracket.span().byte_range().end;
+        i += 3;
+    }
+    end
+}
+
+fn append_with_imports(
+    text: &mut String,
+    body: &str,
+    piece: &str,
+    imports: &[String],
+) -> Range<usize> {
+    let start = text.lines().count() + 1;
+    let body = body.trim_end_matches('\n');
+    let mut split = inner_attrs_end(body);
+    if split > 0 && !body[..split].ends_with(']') {
+        if let Some(nl) = body[split..].find('\n') {
+            split += nl + 1;
+        } else {
+            split = body.len();
+        }
+    }
+    *text += &body[..split];
+    if split > 0 && body[..split].ends_with(']') {
+        *text += " ";
+    }
+    *text += &format!(
+        "{{ #[allow(unused_imports)] use ai_{piece}::{{{}}}; ",
+        imports.join(", ")
+    );
+    *text += &body[split..];
+    *text += "\n}\n";
+    start..start + body.lines().count().max(1)
 }
 
 fn append(text: &mut String, part: &str) -> Range<usize> {
@@ -317,5 +556,68 @@ mod tests {
         ] {
             assert!(Contract::parse(Path::new("x.rs"), &malo).is_err(), "{malo}");
         }
+    }
+
+    #[test]
+    fn imports_unqualified_pub_helpers_without_shadowing_contract_or_prelude() {
+        let text = "pub open spec fn taken() -> bool { true }\n\
+//@piece b\n\
+pub fn b(param: u64) -> u64\n\
+{\n\
+    //@body\n\
+}\n\
+//@end\n\
+}\n";
+        let c = Contract::parse(Path::new("x.rs"), text).unwrap();
+        let helpers = "/// doc\n\
+#[verifier::rlimit(10)]\n\
+pub open spec fn ok_spec() -> bool { true }\n\
+pub proof fn ok_proof() {}\n\
+pub fn ok_exec() -> u64 { 1 }\n\
+proof fn priv_fn() {}\n\
+pub open spec fn taken() -> bool { false }\n\
+pub fn param() -> u64 { 2 }\n\
+pub fn max() -> u64 { 3 }\n";
+
+        // Unqualified call to `ok_exec` + leading `#![verifier::rlimit(20)]`.
+        let p = Proposal {
+            helpers: helpers.into(),
+            body: "#![verifier::rlimit(20)]\nlet x = ok_exec();\nx".into(),
+        };
+        let assembled = c.assemble(|_| Some(&p), "b");
+        assert!(
+            assembled.text.contains(
+                "#![verifier::rlimit(20)] { #[allow(unused_imports)] use ai_b::{ok_exec}; "
+            ),
+            "{}",
+            assembled.text
+        );
+        let lines: Vec<&str> = assembled.text.lines().collect();
+        assert_eq!(lines[assembled.body.start], "let x = ok_exec();");
+        assert_eq!(lines[assembled.body.start + 1], "x");
+
+        // Qualified call `ai_b::ok_exec()` leaves the body unwrapped.
+        let qualified = Proposal {
+            helpers: helpers.into(),
+            body: "ai_b::ok_exec()".into(),
+        };
+        let assembled_q = c.assemble(|_| Some(&qualified), "b");
+        assert!(
+            !assembled_q.text.contains("use ai_b::"),
+            "{}",
+            assembled_q.text
+        );
+
+        // Contract/parameter/prelude names are never auto-imported.
+        let colliding = Proposal {
+            helpers: helpers.into(),
+            body: "let _ = (taken(), param(), max(), priv_fn());\n0".into(),
+        };
+        let assembled_c = c.assemble(|_| Some(&colliding), "b");
+        assert!(
+            !assembled_c.text.contains("use ai_b::"),
+            "{}",
+            assembled_c.text
+        );
     }
 }

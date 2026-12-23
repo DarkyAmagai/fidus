@@ -433,6 +433,121 @@ pub fn words(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Names of top-level `pub` functions declared in `helpers` that are visible from its parent
+/// module (`pub`, `pub(super)`, `pub(crate)`).
+pub fn pub_fns(helpers: &str) -> Vec<String> {
+    const ITEM_STARTERS: &[&str] = &[
+        "pub",
+        "open",
+        "closed",
+        "uninterp",
+        "spec",
+        "proof",
+        "exec",
+        "axiom",
+        "ghost",
+        "tracked",
+        "fn",
+        "struct",
+        "enum",
+        "union",
+        "const",
+        "static",
+        "type",
+        "use",
+        "mod",
+        "impl",
+        "trait",
+        "broadcast",
+        "unsafe",
+        "extern",
+        "global",
+        "assume_specification",
+        "macro_rules",
+    ];
+    const FN_MODIFIERS: &[&str] = &[
+        "open",
+        "closed",
+        "uninterp",
+        "spec",
+        "proof",
+        "exec",
+        "broadcast",
+        "const",
+        "tracked",
+        "ghost",
+    ];
+    let starts_item = |t: &TokenTree| match t {
+        TokenTree::Punct(p) => p.as_char() == '#',
+        TokenTree::Ident(i) => ITEM_STARTERS.contains(&i.to_string().as_str()),
+        _ => false,
+    };
+    let Ok(stream) = helpers.parse::<TokenStream>() else {
+        return Vec::new();
+    };
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut names = Vec::new();
+    let mut first = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        let ends = match token {
+            TokenTree::Punct(p) => p.as_char() == ';',
+            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                tokens.get(i + 1).is_none_or(starts_item)
+            }
+            _ => false,
+        };
+        if !ends {
+            continue;
+        }
+        let item = &tokens[first..=i];
+        first = i + 1;
+
+        let mut j = 0;
+        while let Some([TokenTree::Punct(hash), TokenTree::Group(bracket)]) = item.get(j..j + 2)
+            && hash.as_char() == '#'
+            && bracket.delimiter() == Delimiter::Bracket
+        {
+            j += 2;
+        }
+        if !matches!(item.get(j), Some(TokenTree::Ident(w)) if *w == "pub") {
+            continue;
+        }
+        j += 1;
+        if let Some(TokenTree::Group(g)) = item.get(j)
+            && g.delimiter() == Delimiter::Parenthesis
+        {
+            let vis: Vec<TokenTree> = g.stream().into_iter().collect();
+            let visible =
+                matches!(vis.as_slice(), [TokenTree::Ident(w)] if *w == "super" || *w == "crate");
+            if !visible {
+                continue;
+            }
+            j += 1;
+        }
+        while let Some(TokenTree::Ident(w)) = item.get(j)
+            && FN_MODIFIERS.contains(&w.to_string().as_str())
+        {
+            let is_open = *w == "open";
+            j += 1;
+            if is_open
+                && let Some(TokenTree::Group(g)) = item.get(j)
+                && g.delimiter() == Delimiter::Parenthesis
+            {
+                j += 1;
+            }
+        }
+        if matches!(item.get(j), Some(TokenTree::Ident(w)) if *w == "fn")
+            && let Some(TokenTree::Ident(name)) = item.get(j + 1)
+        {
+            let name = name.to_string();
+            if !name.starts_with("r#") && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 /// Where the tokens being read are.
 #[derive(Clone, Copy)]
 struct Place<'a> {
@@ -1217,5 +1332,28 @@ mod tests {
             assert!(error.contains(reason), "{answer}\n{error}");
         }
         assert!(Proposal::read("=== replace\na\n=== with\nb", None).is_err());
+    }
+
+    #[test]
+    fn extracts_only_top_level_public_helper_functions() {
+        let helpers = "
+/// doc
+#[verifier::rlimit(20)]
+pub open spec fn sp(x: int) -> bool { x > 0 }
+pub closed spec fn cl(x: int) -> bool { x > 0 }
+pub uninterp spec fn un(x: int) -> int;
+pub proof fn lem() ensures match 1int { 1 => true, _ => false }, {
+    pub fn nested() {}
+}
+pub(super) fn sup() -> u64 { 1 }
+pub(crate) open(crate) spec fn cr() -> bool { true }
+pub(self) fn priv_vis() {}
+proof fn priv_lem() {}
+fn priv_fn() {}
+pub struct S { pub x: u64 }
+pub const C: u64 = 1;
+pub use super::x;
+";
+        assert_eq!(pub_fns(helpers), ["sp", "cl", "un", "lem", "sup", "cr"]);
     }
 }

@@ -14,9 +14,9 @@ Only text with these sections, each on its own line:
 (what goes between the braces of the function, without the braces)
 ```
 
-Helpers get their own module, so all of them have to be `pub`. From the body you call them with
-`ai_NAME::helper(...)`, where `NAME` is your function as it appears in its signature. Inside the
-helpers you can already use everything the contract defines.
+Helpers get their own module, so all of them have to be `pub`. From the body you can call `pub`
+helper functions directly by name (or as `ai_NAME::helper(...)`, where `NAME` is your function as
+it appears in its signature). Inside the helpers you can already use everything the contract defines.
 
 ## What gets rejected
 

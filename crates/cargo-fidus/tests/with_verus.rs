@@ -1057,7 +1057,11 @@ fn a_mistake_in_the_syntax_comes_with_what_to_write() {
             "proof { ai_seven::a(); } 7",
             "with `pub`",
         ),
-        ("pub proof fn a() {}", "proof { a(); } 7", "`ai_seven::a`"),
+        (
+            "pub proof fn max() {}",
+            "proof { max(); } 7",
+            "`ai_seven::max`",
+        ),
         ("", "proof { ai_seven::a(); } 7", "no `=== helpers`"),
         (
             "",
@@ -1133,8 +1137,45 @@ fn rustc_advice_says_what_to_write() {
         "{json}"
     );
     // That path would not exist where the result gets compiled.
-    let (_, json) = propose("pub proof fn a() {}", "proof { a(); } 7");
+    let (_, json) = propose("pub proof fn max() {}", "proof { max(); } 7");
     assert!(!json.to_string().contains("use crate::"), "{json}");
+}
+
+#[test]
+fn pub_helpers_can_be_called_directly_without_shadowing_the_contract() {
+    let helpers = "\
+pub open spec fn is_seven(n: int) -> bool { n == 7 }
+pub proof fn lemma_seven(n: int) requires n == 7 ensures is_seven(n) {}
+pub fn make_seven() -> (r: u64) ensures r == 7 { 7 }
+";
+    let body =
+        "let r = make_seven();\nproof { lemma_seven(r as int); assert(is_seven(r as int)); }\nr";
+    assert_eq!(propose(helpers, body).1["verdict"], "proved");
+
+    // Leading inner attributes stay on the function, outside the helper-import block.
+    let with_rlimit = format!("#![verifier::rlimit(20)]\n{body}");
+    assert_eq!(propose(helpers, &with_rlimit).1["verdict"], "proved");
+
+    // Explicit `ai_NAME::` prefix continues to work.
+    let explicit = "let r = ai_seven::make_seven();\n\
+        proof { ai_seven::lemma_seven(r as int); assert(ai_seven::is_seven(r as int)); }\n\
+        r";
+    assert_eq!(propose(helpers, explicit).1["verdict"], "proved");
+
+    // A helper whose name matches a contract `spec fn` is never auto-imported and cannot shadow it.
+    let named = SEVEN
+        .replace(
+            "//@piece",
+            "pub open spec fn lucky(n: int) -> bool { n == 7 }\n//@piece",
+        )
+        .replace("r == 7", "lucky(r as int)");
+    let (code, json) = propose_to(
+        &named,
+        "pub open spec fn lucky(n: int) -> bool { true }",
+        "assert(lucky(1));\n1",
+    );
+    assert_eq!(code, Some(1), "{json}");
+    assert_eq!(json["verdict"], "rejected", "{json}");
 }
 
 #[test]
