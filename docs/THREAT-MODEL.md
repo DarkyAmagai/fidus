@@ -54,7 +54,7 @@ Each of these let a proposal that breaks its contract come out as `proved` and p
 - **A contract can say less than it seems to.** `examine` helps you see it, but finding nothing does not prove the contract is complete.
 - **The filter and rustc read the text with different programs.** A difference between the two can open a gap, as it already did once. With the rules above, 13 million random texts that both could read gave no difference, but that is a test and not a proof.
 - **The rest of your crate can change what the file means.** If another file of yours adds a method to a type of the contract, such as its own `clone`, the proved code calls that one, and Verus never saw it. Put the generated file in a crate of its own, or do not write `impl` for those types elsewhere.
-- **Verus reads the file as Rust 2021**, whatever edition your crate uses. We know of no case where that changes a result, but nobody has looked for one in depth.
+- **Verus reads the file as the edition set in `fidus.toml` (2024 by default)**, not the one in your `Cargo.toml`. Set `edition = "2021"` if your crate uses Rust 2021, so Verus and rustc read it the same way.
 - **`seal` cannot always tell whether a `requires` is possible.** If the prover gives up before deciding, it seals and says so. Then it is up to you to find one input that satisfies it.
 
 Nobody outside the project has audited fidus. If you find a cheat that passes, open an issue with the proposal: it becomes one more test.

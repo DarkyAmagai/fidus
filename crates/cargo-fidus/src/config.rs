@@ -9,10 +9,19 @@ use serde::Deserialize;
 use crate::contract::{Contract, Piece, valid_name};
 use crate::project::Project;
 
+const DEFAULT_EDITION: &str = "2024";
+const EDITIONS: &[&str] = &["2021", "2024"];
+
+fn default_edition() -> String {
+    DEFAULT_EDITION.to_string()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceFile {
     verus: String,
+    #[serde(default = "default_edition")]
+    edition: String,
     contract: Vec<Section>,
 }
 
@@ -29,6 +38,8 @@ struct Section {
 pub struct Config {
     /// The only Verus version accepted: it is part of what you trust.
     pub verus: String,
+    /// Rust edition passed to Verus (`"2021"` or `"2024"`).
+    pub edition: String,
     /// The folder of `fidus.toml`; the paths inside it are relative to this.
     pub root: PathBuf,
     pub projects: Vec<Project>,
@@ -47,6 +58,11 @@ impl Config {
             .with_context(|| format!("could not read {}", path.display()))?;
         let file: SourceFile =
             toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+        ensure!(
+            EDITIONS.contains(&file.edition.as_str()),
+            "`{}` is not a supported Rust edition; use `2021` or `2024`",
+            file.edition
+        );
         let root = match path.parent() {
             Some(p) if p != Path::new("") => p.to_path_buf(),
             _ => PathBuf::from("."),
@@ -75,6 +91,7 @@ impl Config {
         ensure!(!projects.is_empty(), "fidus.toml has no contracts");
         Ok(Self {
             verus: file.verus,
+            edition: file.edition,
             root,
             projects,
         })
@@ -124,6 +141,53 @@ impl Config {
             Err(_) => {
                 bail!("`{piece}` is in more than one contract; write `contract::{piece}`")
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONTRACT: &str = "use vstd::prelude::*;\nverus! {\n//@piece seven\npub fn seven() -> (r: u64)\n    ensures r == 7,\n{\n    //@body\n}\n//@end\n}\n";
+
+    fn write_project(edition_line: &str) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("seven.rs"), CONTRACT).unwrap();
+        let config = folder.path().join("fidus.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "verus = \"0.0.0\"\n{edition_line}[[contract]]\npath = \"seven.rs\"\noutput = \"final.rs\"\n"
+            ),
+        )
+        .unwrap();
+        (folder, config)
+    }
+
+    #[test]
+    fn edition_defaults_to_2024_and_accepts_2021_or_2024() {
+        let (_dir, path) = write_project("");
+        assert_eq!(Config::read(&path).unwrap().edition, "2024");
+
+        let (_dir, path) = write_project("edition = \"2021\"\n");
+        assert_eq!(Config::read(&path).unwrap().edition, "2021");
+
+        let (_dir, path) = write_project("edition = \"2024\"\n");
+        assert_eq!(Config::read(&path).unwrap().edition, "2024");
+    }
+
+    #[test]
+    fn invalid_edition_is_rejected() {
+        for bad in ["2015", "2018", "2027", ""] {
+            let (_dir, path) = write_project(&format!("edition = \"{bad}\"\n"));
+            let error = Config::read(&path).err().unwrap().to_string();
+            assert!(
+                error.contains("not a supported Rust edition")
+                    && error.contains("2021")
+                    && error.contains("2024"),
+                "{bad}: {error}"
+            );
         }
     }
 }

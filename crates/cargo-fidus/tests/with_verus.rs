@@ -689,6 +689,82 @@ fn another_version_of_verus_is_rejected() {
     assert!(text(&output).contains("asks for Verus 0.0.0"));
 }
 
+/// `gen` is a reserved keyword in Rust 2024 and a valid identifier in Rust 2021.
+#[test]
+fn verus_uses_rust_2024_by_default_and_honors_edition() {
+    let folder = project(SEVEN);
+    let config_path = folder.path().join("fidus.toml");
+    let base_config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        folder.path().join("gen.txt"),
+        "=== body\nlet gen = 7;\ngen\n",
+    )
+    .unwrap();
+    std::fs::write(folder.path().join("ok.txt"), "=== body\n7\n").unwrap();
+
+    // Default (no `edition` key): Verus runs as Rust 2024 and rejects `gen`.
+    let output = fidus(folder.path(), &["verify", "seven", "gen.txt"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(
+        (&json["verdict"], &json["compiles"]),
+        (&"rejected".into(), &false.into()),
+        "{json}"
+    );
+    assert!(
+        json["errors"][0]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("`gen`"),
+        "{json}"
+    );
+
+    // Explicit `edition = "2024"`: still rejects `gen`, proves valid code.
+    std::fs::write(&config_path, format!("edition = \"2024\"\n{base_config}")).unwrap();
+    let output = fidus(folder.path(), &["verify", "seven", "gen.txt"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["compiles"], false, "{json}");
+    let output = fidus(folder.path(), &["verify", "seven", "ok.txt", "--accept"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+
+    // Explicit `edition = "2021"`: `gen` is a valid identifier and passes verification.
+    std::fs::write(&config_path, format!("edition = \"2021\"\n{base_config}")).unwrap();
+    let output = fidus(folder.path(), &["verify", "seven", "gen.txt"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{json}");
+    assert_eq!(json["verdict"], "proved", "{json}");
+
+    // Switching editions invalidates the cache used by `check`.
+    assert_eq!(
+        text(&fidus(folder.path(), &["check"])).trim(),
+        "✔ seven::seven"
+    );
+    assert_eq!(
+        text(&fidus(folder.path(), &["check"])).trim(),
+        "✔ seven::seven (unchanged)"
+    );
+    std::fs::write(&config_path, format!("edition = \"2024\"\n{base_config}")).unwrap();
+    assert_eq!(
+        text(&fidus(folder.path(), &["check"])).trim(),
+        "✔ seven::seven"
+    );
+    assert_eq!(
+        text(&fidus(folder.path(), &["check"])).trim(),
+        "✔ seven::seven (unchanged)"
+    );
+
+    // An unsupported edition is rejected with a clear error.
+    std::fs::write(&config_path, format!("edition = \"2018\"\n{base_config}")).unwrap();
+    let output = fidus(folder.path(), &["check"]);
+    let said = text(&output);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(
+        said.contains("2018") && said.contains("2021") && said.contains("2024"),
+        "{said}"
+    );
+}
+
 /// The exam of the examples in this repository. The two changes that pass are not bugs: searching by
 /// thirds also finds it, and by that point `here == x` was already ruled out.
 #[test]

@@ -156,6 +156,7 @@ const RAN_OUT_ADVICE: &str = "the prover gave up before deciding; this does not 
 pub struct Verus {
     program: PathBuf,
     pub version: String,
+    edition: String,
     timeout: Duration,
 }
 
@@ -168,7 +169,7 @@ const FLAGS: &[&str] = &[
 ];
 
 impl Verus {
-    pub fn new(timeout: Duration) -> Result<Self> {
+    pub fn new(edition: &str, timeout: Duration) -> Result<Self> {
         let wanted = std::env::var_os("VERUS").unwrap_or_else(|| "verus".into());
         let program = locate(&wanted).with_context(|| {
             format!(
@@ -192,8 +193,17 @@ impl Verus {
         Ok(Self {
             program,
             version,
+            edition: edition.to_string(),
             timeout,
         })
+    }
+
+    fn flags(&self) -> Vec<String> {
+        FLAGS
+            .iter()
+            .map(|&f| f.to_string())
+            .chain(std::iter::once(format!("--edition={}", self.edition)))
+            .collect()
     }
 
     pub fn require(&self, version: &str) -> Result<()> {
@@ -214,7 +224,8 @@ impl Verus {
     /// byte, the flags and this very program.
     pub fn fingerprint(&self) -> Result<String> {
         let mut hash = Sha256::new();
-        hash.update(FLAGS.join("\0"));
+        hash.update(self.flags().join("\0"));
+        hash.update([0]);
         let folder = self.program.parent().context("verus has no folder")?;
         let mut files: Vec<PathBuf> = std::fs::read_dir(folder)?
             .map(|a| a.map(|a| a.path()))
@@ -243,7 +254,7 @@ impl Verus {
         )?;
         let mut command = Command::new(&self.program);
         command
-            .args(FLAGS)
+            .args(self.flags())
             .arg("root.rs")
             .current_dir(folder.path());
         let Some(Output {
@@ -476,5 +487,22 @@ mod tests {
                 ),
             ])
         );
+    }
+
+    #[test]
+    fn fingerprint_changes_with_edition() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("verus");
+        std::fs::write(&program, b"stub").unwrap();
+        let make = |edition: &str| Verus {
+            program: program.clone(),
+            version: "0.0.0".to_string(),
+            edition: edition.to_string(),
+            timeout: Duration::from_secs(1),
+        };
+        let fp_2021 = make("2021").fingerprint().unwrap();
+        let fp_2024 = make("2024").fingerprint().unwrap();
+        assert_ne!(fp_2021, fp_2024);
+        assert_eq!(fp_2024, make("2024").fingerprint().unwrap());
     }
 }

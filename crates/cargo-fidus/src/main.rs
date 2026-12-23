@@ -160,7 +160,7 @@ fn main() -> ExitCode {
 }
 
 fn open_verus(config: &Config, timeout: &Timeout) -> Result<Verus> {
-    let verus = Verus::new(Duration::from_secs(timeout.timeout))?;
+    let verus = Verus::new(&config.edition, Duration::from_secs(timeout.timeout))?;
     verus.require(&config.verus)?;
     Ok(verus)
 }
