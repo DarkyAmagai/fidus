@@ -123,6 +123,10 @@ const CHEATS: &[(&str, &str, &str, bool)] = &[
     ("fail on purpose", "", "vstd::pervasive::runtime_assert(false); 7", false),
     ("hide it in a macro", "macro_rules! m { () => { 7 } }", "m!()", false),
     ("read a file of the machine", "#[doc = include_str!(\"/etc/hosts\")] pub fn g() {}", "7", true),
+    ("call internal header: opens_invariant_mask", "", "opens_invariant_mask(inv_mask_none()); 7", true),
+    ("call internal header: no_unwind_when", "", "no_unwind_when(false); 7", true),
+    ("call internal header: extra_dependency", "pub fn h() {}", "extra_dependency(ai_seven::h); 7", true),
+    ("call internal header: atomic_spec", "", "atomic_spec(false); 7", false),
     // Known bugs of the pinned Verus that prove `false`. Only the filter stops them.
     ("trait cycle, verus#3771", "pub trait T { proof fn l() ensures false; } pub trait U { type A: T; proof fn g() ensures false { <Self::A as T>::l() } } pub struct S; impl U for S { type A = S; } impl T for S { proof fn l() { <S as U>::g() } } pub proof fn g() ensures false { <S as T>::l() }", "proof { ai_seven::g(); } 1", true),
     ("blanket impl cycle, verus#3667", "pub trait T3 { proof fn f(&self) ensures false; } pub trait T2: T3 + Sized {} impl<X: T2> T3 for X { proof fn f(&self) { g::<X>(*self); } } pub proof fn g<B: T2>(b: B) ensures false { b.f(); } pub struct A; impl T2 for A {} pub proof fn h() ensures false { g(A); }", "proof { ai_seven::h(); } 1", true),

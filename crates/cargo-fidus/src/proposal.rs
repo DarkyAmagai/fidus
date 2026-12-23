@@ -95,6 +95,13 @@ const FORBIDDEN: &[(&str, &str)] = &[
     ("print_u64", "the function must be pure"),
     ("__call_panic", "panics"),
     ("runtime_assert", "panics if it fails"),
+    (
+        "opens_invariant_mask",
+        "changes the contract of the function",
+    ),
+    ("no_unwind_when", "changes the contract of the function"),
+    ("extra_dependency", "changes the contract of the function"),
+    ("atomic_spec", "changes the contract of the function"),
 ];
 
 /// The only parts of `vstd` that may be used. Locks and threads are out (Verus accepts them even
@@ -1041,6 +1048,12 @@ mod tests {
             "#[verifier::spinoff_prover] requires(false);",
             "#![verifier::spinoff_prover] requires(false);",
             "if a { } requires(false);",
+            "opens_invariant_mask(inv_mask_none());",
+            "no_unwind_when(false);",
+            "extra_dependency(f);",
+            "atomic_spec(false);",
+            "vstd::prelude::no_unwind_when(false);",
+            "r#atomic_spec(false);",
         ] {
             assert_eq!(cheats(malo).len(), 1, "{malo}: {:?}", cheats(malo));
         }
@@ -1050,9 +1063,14 @@ mod tests {
                 "use vstd::math::*; pub fn f(a: u8) requires (a) < 3, ensures true { }",
                 0,
             ),
+            ("pub fn f(a: u8) no_unwind when a > 0 { }", 0),
             ("pub use vstd::prelude::requires as q;", 1),
             ("pub use vstd::prelude::{max, requires as q};", 1),
             ("pub use vstd::prelude::{requires};", 1),
+            ("pub use vstd::prelude::opens_invariant_mask as q;", 1),
+            ("pub use vstd::prelude::no_unwind_when as q;", 1),
+            ("pub use vstd::prelude::extra_dependency as q;", 1),
+            ("pub use vstd::prelude::atomic_spec as q;", 1),
         ] {
             let proposal = Proposal {
                 helpers: helpers.into(),
