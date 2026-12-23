@@ -24,7 +24,7 @@ pub struct Exam {
     pub mutants: Option<Mutants>,
 }
 
-/// Why a contract is useless, whatever code it is given.
+/// Why a contract is useless, whatever code it is given, or could be.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Defect {
@@ -34,6 +34,16 @@ pub enum Defect {
     Contradictory,
     /// Verus did not finish in time, so it could be either of the above.
     TimedOut,
+    /// The prover gave up before knowing whether some input satisfies the `requires`.
+    Undecided,
+}
+
+impl Defect {
+    /// Whether the contract cannot be sealed like this. What could not be decided is for the person
+    /// to judge.
+    pub fn blocks(&self) -> bool {
+        !matches!(self, Self::Undecided)
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -71,7 +81,7 @@ impl Bench<'_> {
             ..Exam::default()
         };
         exam.defect = self.defect(piece, sel)?;
-        if exam.defect.is_some() {
+        if exam.defect.as_ref().is_some_and(Defect::blocks) {
             return Ok(exam);
         }
         let mut lazy: Vec<String> = LAZY.iter().map(|f| f.to_string()).collect();
@@ -97,7 +107,8 @@ impl Bench<'_> {
     }
 
     /// `unreached` fits any type and requires `false`. So if this does not compile, the problem is
-    /// in the contract, and if it passes, the `requires` can never be met.
+    /// in the contract, and if it passes, the `requires` can never be met. The answer that shows the
+    /// `requires` are fine is an error in that very call.
     pub fn defect(&self, piece: &Piece, sel: &Selection) -> Result<Option<Defect>> {
         Ok(
             match self.attempt_body(piece, sel, "vstd::pervasive::unreached()")? {
@@ -107,6 +118,12 @@ impl Bench<'_> {
                     errors,
                 } => Some(Defect::DoesNotCompile(errors)),
                 Verdict::TimedOut { .. } => Some(Defect::TimedOut),
+                Verdict::Rejected { errors, .. }
+                    if !errors.iter().any(Failure::in_body)
+                        && errors.iter().any(Failure::ran_out) =>
+                {
+                    Some(Defect::Undecided)
+                }
                 _ => None,
             },
         )

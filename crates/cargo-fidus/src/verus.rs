@@ -40,7 +40,7 @@ impl Verdict {
             Self::Rejected {
                 compiles: true,
                 errors,
-            } => errors.iter().all(|e| ran_out(&e.message)),
+            } => errors.iter().all(Failure::ran_out),
             _ => false,
         }
     }
@@ -55,6 +55,18 @@ pub struct Failure {
     pub parts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+impl Failure {
+    /// Not an answer: the prover stopped before deciding.
+    pub fn ran_out(&self) -> bool {
+        ran_out(&self.message)
+    }
+
+    /// Whether it points at some line of the body.
+    pub fn in_body(&self) -> bool {
+        self.locations.iter().any(|l| l.at.starts_with("body:"))
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

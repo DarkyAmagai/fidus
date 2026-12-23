@@ -285,15 +285,26 @@ fn seal(config: &Config, project: &Project, work: &Work) -> Result<bool> {
     let no_proposals = Selection::new();
     let defects = spread(&pieces, work.jobs, |p| bench.defect(p, &no_proposals))?;
     let mut ok = true;
+    let mut unchecked = Vec::new();
     for (piece, defect) in pieces.iter().zip(defects) {
         if let Some(defect) = defect {
-            ok = false;
+            if defect.blocks() {
+                ok = false;
+            } else {
+                unchecked.push(piece.name.as_str());
+            }
             println!("{}::{}", project.name(), piece.name);
             print_defect(&defect)?;
         }
     }
     if ok {
         println!("sealed in {}", project.contract.seal()?.display());
+        if !unchecked.is_empty() {
+            println!(
+                "WARNING: sealed without checking the `requires` of: {}. Read what it says above",
+                unchecked.join(", ")
+            );
+        }
     } else {
         println!("not sealed");
     }
@@ -420,7 +431,7 @@ fn examine(config: &Config, piece: Option<&str>, mutants: usize, work: &Work) ->
             jobs: work.jobs,
         };
         let exam = bench.examine(piece, &project.selection(&accepted), mutants)?;
-        possible &= exam.defect.is_none();
+        possible &= !exam.defect.as_ref().is_some_and(Defect::blocks);
         print_exam(project, &exam)?;
     }
     Ok(possible)
@@ -438,6 +449,11 @@ fn print_defect(defect: &Defect) -> Result<()> {
         Defect::TimedOut => {
             println!("  ✘ Verus did not finish reading the contract in time: raise `--timeout`")
         }
+        Defect::Undecided => println!(
+            "  ! NOT CHECKED: whether some input satisfies the `requires`. The prover gave up before \
+             deciding (rlimit).\n    If none does, any code at all would be proved. Find one input \
+             that satisfies all of them yourself"
+        ),
     }
     Ok(())
 }
@@ -445,7 +461,10 @@ fn print_defect(defect: &Defect) -> Result<()> {
 fn print_exam(project: &Project, exam: &Exam) -> Result<()> {
     println!("{}::{}", project.name(), exam.piece);
     if let Some(defect) = &exam.defect {
-        return print_defect(defect);
+        print_defect(defect)?;
+        if defect.blocks() {
+            return Ok(());
+        }
     }
     for lazy_body in &exam.lazy {
         println!("  ! a function that only returns `{lazy_body}` already meets the contract");

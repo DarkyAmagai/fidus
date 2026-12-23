@@ -533,6 +533,58 @@ pub fn seven(n: u64, Ghost(f): Ghost<spec_fn(int) -> int>) -> (r: u64)
     assert!(!output.contains(" 0 not counted"), "{output}");
 }
 
+/// A `requires` that the prover cannot decide may be impossible. The person can still seal it, but
+/// has to be told.
+#[test]
+fn sealing_what_could_not_be_checked_says_so() {
+    let contract = SEVEN
+        .replace(
+            "//@piece seven\n",
+            "pub open spec fn hard(f: spec_fn(int) -> int) -> bool {
+    forall|x: int, y: int| #![trigger f(x), f(y)]
+        f(x + y) == f(x) + f(y) && f(x - y) == f(x) - f(y)
+            && f(f(x) * f(y)) == f(x) * f(y) * f(1)
+}
+//@piece easy
+pub fn easy(n: u64) -> (r: u64)
+    requires n < 3,
+    ensures r == 7,
+{
+    //@body
+}
+//@piece seven
+#[verifier::rlimit(1)]
+",
+        )
+        .replace(
+            "seven() -> (r: u64)",
+            "seven(n: u64, Ghost(f): Ghost<spec_fn(int) -> int>) -> (r: u64)
+    requires hard(f), f(n as int) != 0,",
+        );
+    let folder = unsealed(&contract, "");
+    let output = fidus(folder.path(), &["seal", "seven"]);
+    let said = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(folder.path().join("seven.seal").exists());
+    assert_eq!(said.matches("NOT CHECKED").count(), 1, "{said}");
+    assert!(
+        said.contains("WARNING: sealed without checking the `requires` of: seven."),
+        "{said}"
+    );
+
+    // The rest of the exam goes on.
+    let output = fidus(folder.path(), &["examine", "seven"]);
+    let said = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("NOT CHECKED"), "{said}");
+    assert!(
+        said.contains("filler") || said.contains("only return"),
+        "{said}"
+    );
+    let said = text(&fidus(folder.path(), &["examine", "easy"]));
+    assert!(!said.contains("NOT CHECKED"), "{said}");
+}
+
 #[test]
 fn examine_warns_when_the_contract_asks_for_little() {
     let lazy_body = SEVEN
