@@ -1291,7 +1291,7 @@ fn incomplete_output_from_verus_or_ai_is_reported() {
 if [ \"$1\" = \"--version\" ]; then
     exec \"{real_verus}\" --version
 fi
-perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 20'
+bash -c 'set -m; sleep 20 &'
 printf '{{\"level\":\"error\",\"message\":\"boom\",\"spans\":[]}}\n' >&2
 printf '{{\"verification-results\":'
 exit 1
@@ -1317,7 +1317,7 @@ exit 1
 
     // Same for `--ai`: truncated output while pipes stayed open must not be blamed as `malformed`.
     let folder = project(SEVEN);
-    let ai = "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 20'; printf '=== helpers\\n'";
+    let ai = "bash -c 'set -m; sleep 20 &'; printf '=== helpers\\n'";
     let output = fidus(folder.path(), &["loop", "seven", "--ai", ai, "--max", "2"]);
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(1), "{json}");
@@ -1329,8 +1329,7 @@ exit 1
 
     // If `--ai` left a daemon holding the pipes open but did write a valid proposal, it still
     // warns and lets Verus check it.
-    let ai_ok =
-        "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 20'; printf '=== body\\n7\\n'";
+    let ai_ok = "bash -c 'set -m; sleep 20 &'; printf '=== body\\n7\\n'";
     let output = fidus(
         folder.path(),
         &["loop", "seven", "--ai", ai_ok, "--max", "2"],
