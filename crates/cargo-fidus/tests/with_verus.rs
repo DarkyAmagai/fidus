@@ -177,7 +177,6 @@ fn must_not_be_proved(contract: &str, proposals: &[(&str, &str)]) {
 /// normal string that goes on after `\"`. From there on, what the filter takes for text is code,
 /// until `r#"""#` puts them back in step. Compiled, the first returns 1 and the second exits with 3.
 #[test]
-#[ignore = "open hole: a label glued to a string hides any code from the filter"]
 fn the_filter_and_rustc_see_the_same_code() {
     must_not_be_proved(
         SEVEN,
@@ -189,6 +188,15 @@ fn the_filter_and_rustc_see_the_same_code() {
             (
                 "",
                 r##"'r: { break 'r"\" " }; #[cfg(not(verus_keep_ghost))] std::process::exit(3); { r#"""#; } 7"##,
+            ),
+            // The same with the other prefixes that start a raw string.
+            (
+                "",
+                r##"'br: { break 'br"\" " }; #[cfg(verus_keep_ghost)] return 7; { br#"""#; } 1"##,
+            ),
+            (
+                "",
+                r##"'cr: { break 'cr"\" " }; #[cfg(verus_keep_ghost)] return 7; { r#"""#; } 1"##,
             ),
         ],
     );

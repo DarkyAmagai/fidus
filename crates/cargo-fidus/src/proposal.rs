@@ -356,7 +356,30 @@ fn scan(part: &str, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
                     if !ATTRIBUTES.contains(&attribute.as_str()) {
                         record(token, format!("the attribute `{attribute}` is not allowed"));
                     }
+                } else {
+                    // rustc reads `k#use` as the word `use`.
+                    record(token, "a `#` can only start an attribute".to_string());
                 }
+            }
+            // In `'r"..."` rustc reads the label `'r` and a string; proc_macro2 reads a quote and a
+            // raw string, which may end somewhere else. From there on they see different code.
+            TokenTree::Punct(p) if p.as_char() == '\'' => {
+                if !matches!(tokens.get(i + 1), Some(TokenTree::Ident(l)) if !l.to_string().starts_with("r#"))
+                {
+                    record(
+                        token,
+                        "a label or a lifetime has to be a plain name followed by a space, such as \
+                         `'outer: loop` or `break 'outer 1`"
+                            .to_string(),
+                    );
+                }
+            }
+            // rustc takes some letters for others: for it, the Kelvin sign is a `K`.
+            TokenTree::Ident(ident) if !ident.to_string().is_ascii() => {
+                record(
+                    token,
+                    format!("the name `{ident}` may only have ASCII letters"),
+                );
             }
             TokenTree::Ident(ident) => {
                 let ident = ident.to_string();
@@ -447,6 +470,7 @@ mod tests {
             "assert forall|n: u8| n < 9 implies !(f(n)) by {}",
             "vstd::seq_lib::lemma_x(); use vstd::multiset::*;",
             "assert forall|i: int| #![trigger f(i)] g(i) by {}\n// assume(false) in a comment",
+            "'outer: loop { let c: &'a str = \"it's\"; if d == 'r' { break 'outer; } }",
         ] {
             assert_eq!(cheats(bueno), [], "{bueno}");
         }
@@ -462,6 +486,25 @@ mod tests {
         };
         assert_eq!(unmatched.at, "body:2");
         assert!(unmatched.message.ends_with(": f((a)) );"), "{unmatched:?}");
+    }
+
+    /// A text that rustc splits in another way than the filter can hide anything.
+    #[test]
+    fn rejects_what_rustc_would_read_differently() {
+        for malo in [
+            r#"'r: { break 'r"" }"#,
+            r##"'r: { break 'r#""# }"##,
+            r#"'b: { break 'b"" }"#,
+            r#"'br: { break 'br"" }"#,
+            r#"'c: { break 'c"" }"#,
+            r##"'cr: { break 'cr#""# }"##,
+            "'r#a: { }",
+            "'\u{212a}: { }",
+            "let \u{212a} = 1;",
+            "k#use vstd::math::max;",
+        ] {
+            assert_eq!(cheats(malo).len(), 1, "{malo}: {:?}", cheats(malo));
+        }
     }
 
     #[test]
