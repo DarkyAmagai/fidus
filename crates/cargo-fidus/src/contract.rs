@@ -629,10 +629,22 @@ pub fn max() -> u64 { 3 }\n";
         let assembled_d = c.assemble(|_| Some(&doc_block), "b");
         assert!(
             assembled_d.text.contains(
-                "/*! inner doc */ { #[allow(unused_imports)] use ai_b::{ok_exec}; ok_exec()"
+                "/*! inner doc */ { #[allow(unused_imports)] use ai_b::{ok_exec};  ok_exec()"
             ),
             "{}",
             assembled_d.text
+        );
+        let doc_block_comment = Proposal {
+            helpers: helpers.into(),
+            body: "/*! inner doc */ /*\n*/ ok_exec()".into(),
+        };
+        let assembled_dc = c.assemble(|_| Some(&doc_block_comment), "b");
+        assert!(
+            assembled_dc.text.contains(
+                "/*! inner doc */ { #[allow(unused_imports)] use ai_b::{ok_exec};  /*\n*/ ok_exec()"
+            ),
+            "{}",
+            assembled_dc.text
         );
     }
 }
