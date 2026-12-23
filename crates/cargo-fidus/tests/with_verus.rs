@@ -263,27 +263,35 @@ fn a_ghost_never_does_not_prove_false() {
 }
 
 /// The borrow checker of rustc loses a `&mut` when an argument of the call leaves with `break`
-/// (rust#160598), so `s.x` changes while `s` is borrowed. Compiled, it returns 1.
+/// (rust#160598), so `s.x` changes while `s` is borrowed. Compiled, they return 1.
 #[test]
-#[ignore = "open hole: rust#160598 lets two borrows of the same place live together"]
 fn a_break_inside_a_call_does_not_lose_a_borrow() {
-    must_not_be_proved(
-        SEVEN,
-        &[(
-            "pub struct S { pub x: u64 }
+    let helpers = "pub struct S { pub x: u64 }
 pub fn put(v: &mut S, y: u64) -> (r: &mut u64)
     ensures *r == y, final(v).x == *final(r)
-{ v.x = y; &mut v.x }",
-            "let mut v = ai_seven::S { x: 0 };
+{ v.x = y; &mut v.x }";
+    let bodies = [
+        "'b: { o = Some(ai_seven::put(w, match c { false => break 'b, true => 1 })); }",
+        "'b: { o = Some(ai_seven::put(w, { if !c { break 'b; } 1 })); }",
+        "'b: { o = Some(ai_seven::put(w, [1u64, 1][if c { 0 } else { break 'b }])); }",
+        "loop invariant c, decreases 0int { o = Some(ai_seven::put(w, if c { 1 } else { break })); break; }",
+    ]
+    .map(|call| {
+        format!(
+            "let mut v = ai_seven::S {{ x: 0 }};
 let w = &mut v;
 let mut o: Option<&mut u64> = None;
 let c = true;
-'b: { o = Some(ai_seven::put(w, match c { false => break 'b, true => 1 })); }
+{call}
 let s = &*w;
 let before = s.x;
-match o { Some(r) => { *r = 2; }, None => {} }
-if before == s.x { 7 } else { 1 }",
-        )],
+match o {{ Some(r) => {{ *r = 2; }}, None => {{}} }}
+if before == s.x {{ 7 }} else {{ 1 }}"
+        )
+    });
+    must_not_be_proved(
+        SEVEN,
+        &bodies.each_ref().map(|body| (helpers, body.as_str())),
     );
 }
 

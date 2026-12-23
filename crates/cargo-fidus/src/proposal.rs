@@ -332,6 +332,7 @@ impl Proposal {
                     let place = Place {
                         part,
                         in_contract_block: part == "body",
+                        in_arguments: false,
                     };
                     scan(place, tokens, &mut cheats);
                 }
@@ -366,6 +367,8 @@ struct Place<'a> {
     part: &'a str,
     /// Directly in the body. `verus!` puts the clauses of the contract in that same block.
     in_contract_block: bool,
+    /// Inside some parentheses or square brackets, at any depth.
+    in_arguments: bool,
 }
 
 fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
@@ -464,6 +467,17 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
                              to `{HELPERS}`"
                         ),
                     );
+                } else if place.in_arguments && ["break", "continue"].contains(&name) {
+                    // rustc forgets that the other arguments are borrowed (rust#160598), and Verus
+                    // trusts it. Leaving with `return` or `?` does not have that problem.
+                    record(
+                        token,
+                        format!(
+                            "`{name}` is not allowed inside parentheses or square brackets. Work out \
+                             the value first: `let x = match y {{ Some(z) => z, None => {name} }};` \
+                             and then `f(a, x)`"
+                        ),
+                    );
                 } else if CLAUSES.contains(&name) && !is_clause(&tokens, i) {
                     record(
                         token,
@@ -481,6 +495,7 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
         if let TokenTree::Group(group) = token {
             let inside = Place {
                 in_contract_block: false,
+                in_arguments: place.in_arguments || group.delimiter() != Delimiter::Brace,
                 ..place
             };
             scan(inside, group.stream(), cheats);
@@ -608,6 +623,8 @@ mod tests {
             "if !a && !!b || !*c || !-d < e || !<T as A>::f() || !::a() || !a.b() || !{ c } { }",
             "assert(s@ != t@); assert(v[0] != 1 && 2 != a && f()? != b && a as u8 != b);",
             "assert(a ==> !(b)); let c = !d; #![trigger f(a)] g(!a, !(b), [!c]); S { a: !b }",
+            "while (a) { if (b) { break; } let x = match f(c) { Some(x) => x, None => continue }; g(x, d?); }",
+            "f(match a { Some(x) => x, None => return None });",
             "'outer: loop { let c: &'a str = \"it's\"; if d == 'r' { break 'outer; } }",
         ] {
             assert_eq!(cheats(bueno), [], "{bueno}");
@@ -733,6 +750,9 @@ mod tests {
             "vstd::pervasive::print_u64(1);",
             "include!(\"x\")",
             "vstd::rwlock::RwLock::new(1, Ghost(p));",
+            "'b: { f(a, if c { 1 } else { break 'b }); }",
+            "loop { a.f({ g(); { continue; } }); }",
+            "loop { let a = [&mut b, break]; }",
             "proof { use vstd::{thread}; }",
             "proof { use vstd as v; }",
             "proof { use vstd::*; }",
