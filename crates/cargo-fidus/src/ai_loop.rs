@@ -70,13 +70,14 @@ struct Attempt {
 }
 
 impl Attempt {
-    /// What failed, without the line numbers: moving the code is not making progress.
+    /// What failed, without raw line numbers: moving the code down is not progress, but advancing
+    /// to another occurrence of the same line is.
     fn failure(&self) -> Value {
         let mut response = self.response.clone();
         for error in list_in(&mut response, "errors") {
-            drop_line(error);
+            normalize_place(error, self.proposal.as_ref());
             for location in list_in(error, "locations") {
-                drop_line(location);
+                normalize_place(location, self.proposal.as_ref());
             }
         }
         response
@@ -137,13 +138,52 @@ fn list_in<'a>(value: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut 
     list.into_iter().flatten()
 }
 
-/// `body:3` -> `body`.
-fn drop_line(place: &mut Value) {
-    if let Some(at) = place.get_mut("at")
-        && let Some((part, _)) = at.as_str().and_then(|a| a.split_once(':'))
+/// `body:3` -> `body#before/after`, counting identical lines in that part of the proposal.
+/// Shifting the code leaves both counts unchanged; fixing one occurrence or moving the failure to
+/// another changes them.
+fn normalize_place(place: &mut Value, proposal: Option<&Proposal>) {
+    let Some(at) = place.get_mut("at") else {
+        return;
+    };
+    let Some((part, line)) = at.as_str().and_then(|a| a.split_once(':')) else {
+        return;
+    };
+    let source = proposal.and_then(|p| match part {
+        "body" => Some(p.body.as_str()),
+        "helpers" => Some(p.helpers.as_str()),
+        _ => None,
+    });
+    if let Some(source) = source
+        && let Some(index) = line.parse::<usize>().ok().and_then(|n| n.checked_sub(1))
     {
-        *at = part.into();
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        if let Some(&target) = lines.get(index)
+            && !target.is_empty()
+        {
+            let before = lines[..index].iter().filter(|&&l| l == target).count();
+            let after = lines[index + 1..].iter().filter(|&&l| l == target).count();
+            *at = format!("{part}#{before}/{after}").into();
+            return;
+        }
     }
+    *at = part.into();
+}
+
+/// First summarized attempt and the full previous attempt shown in the prompt.
+fn shown_window(history: &[Attempt]) -> (usize, usize) {
+    let editable = history.iter().rposition(|a| a.proposal.is_some());
+    let previous = editable.unwrap_or(history.len().saturating_sub(1));
+    let first = previous.saturating_sub(EARLIER);
+    (first, previous)
+}
+
+/// Whether `history[index]` was shown to the AI in the prompt for the next attempt.
+fn is_shown(history: &[Attempt], index: usize) -> bool {
+    if history.is_empty() {
+        return false;
+    }
+    let (first, previous) = shown_window(history);
+    (first..=previous).contains(&index) || index == history.len() - 1
 }
 
 pub fn run(
@@ -226,7 +266,11 @@ pub fn run(
             });
         }
 
-        if let Some(i) = history.iter().position(|a| a.text == text) {
+        if let Some(i) = history
+            .iter()
+            .enumerate()
+            .position(|(i, a)| is_shown(&history, i) && a.text == text)
+        {
             return Ok(gave_up(format!(
                 "the AI sent exactly the same proposal as in attempt {}",
                 i + 1
@@ -311,10 +355,9 @@ fn follow_up(history: &[Attempt]) -> String {
     };
     // If the last answer could not be read, the edits still apply to the one before it.
     let editable = history.iter().rposition(|a| a.proposal.is_some());
-    let previous = editable.unwrap_or(history.len() - 1);
     // Only the previous one goes whole, because the edits need it. The rest is there so the AI does
     // not go back to what already failed.
-    let first = previous.saturating_sub(EARLIER);
+    let (first, previous) = shown_window(history);
     let mut before: Option<&Attempt> = None;
     if previous > 0 {
         text += "\n## Earlier attempts\n\nNone of these passed. Do not go back to them.\n";

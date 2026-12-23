@@ -803,6 +803,79 @@ fn the_ai_sees_what_it_already_tried_but_not_all_of_it_again() {
 }
 
 #[test]
+fn the_loop_does_not_stop_while_fixing_the_same_error_on_different_lines() {
+    // Syntax: three identical broken lines, fixed one per attempt.
+    let syntax = r#"
+        echo '=== body'
+        echo 'let x: u64 = 3;'
+        for n in 1 2 3; do
+            if [ $n -lt $FIDUS_ATTEMPT ]; then
+                echo 'assert(0 <= (x as int) < 7);'
+            else
+                echo 'assert(0 <= x as int < 7);'
+            fi
+        done
+        echo 7"#;
+
+    // Verification: three identical assertions, failing one at a time on different lines.
+    let proof = r#"
+        echo '=== body'
+        for n in 1 2 3; do
+            if [ $n -eq $FIDUS_ATTEMPT ]; then
+                echo 'let x: u64 = 0;'
+            else
+                echo 'let x: u64 = 7;'
+            fi
+            echo 'assert(x == 7);'
+        done
+        echo 7"#;
+
+    // Repeating an attempt that is no longer shown in the prompt must not stop the loop,
+    // while repeating one that is still shown must.
+    let forgotten = r#"
+        if [ $FIDUS_ATTEMPT -le 7 ]; then
+            printf '=== body\n10%s\n' "$FIDUS_ATTEMPT"
+        elif [ $FIDUS_ATTEMPT -eq 8 ]; then
+            printf '=== body\n101\n'
+        else
+            printf '=== body\n7\n'
+        fi"#;
+    let remembered = r#"
+        if [ $FIDUS_ATTEMPT -le 7 ]; then
+            printf '=== body\n10%s\n' "$FIDUS_ATTEMPT"
+        else
+            printf '=== body\n102\n'
+        fi"#;
+
+    for (ai, code, outcome, attempts, reason) in [
+        (syntax, Some(0), "proved", 4, ""),
+        (proof, Some(0), "proved", 4, ""),
+        (forgotten, Some(0), "proved", 9, ""),
+        (
+            remembered,
+            Some(1),
+            "gave_up",
+            8,
+            "same proposal as in attempt 2",
+        ),
+    ] {
+        let folder = project(SEVEN);
+        let output = fidus(folder.path(), &["loop", "seven", "--ai", ai, "--max", "10"]);
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), code, "{ai}: {json}");
+        assert_eq!(
+            (&json["outcome"], &json["attempts"]),
+            (&outcome.into(), &attempts.into()),
+            "{ai}: {json}"
+        );
+        assert!(
+            json["reason"].as_str().unwrap_or("").contains(reason),
+            "{ai}: {json}"
+        );
+    }
+}
+
+#[test]
 fn from_the_second_attempt_the_ai_may_send_only_the_changes() {
     let folder = project(SEVEN);
     // The second one does not fit, and must not be applied even in part. The third one does.
