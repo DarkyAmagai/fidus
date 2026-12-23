@@ -41,13 +41,37 @@ const CLAUSES: &[&str] = &[
     "returns",
 ];
 
+#[derive(Clone, Copy, Default)]
+struct Tail {
+    /// Reaching the end of this block returns from the function.
+    function: bool,
+    /// Reaching the end of this block starts the next iteration of the enclosing loop.
+    in_loop: bool,
+    /// Directly inside the `{ .. }` of a `match`, where each arm's block inherits this tail.
+    match_arms: bool,
+}
+
+#[derive(Clone, Copy)]
+enum BlockKind {
+    Loop,
+    IfElse,
+    Match,
+}
+
 pub fn mutate(proposal: &Proposal) -> Result<Vec<Mutant>> {
     let mut mutants = Vec::new();
     for (part, text) in [("helpers", &proposal.helpers), ("body", &proposal.body)] {
         let tokens: TokenStream = text.parse().map_err(|e| anyhow!("{part}: {e}"))?;
         let mut edits = Vec::new();
         if part == "body" {
-            code(&list(tokens), &mut edits);
+            code(
+                &list(tokens),
+                Tail {
+                    function: true,
+                    ..Tail::default()
+                },
+                &mut edits,
+            );
         } else {
             items(&list(tokens), &mut edits);
         }
@@ -127,7 +151,14 @@ fn items(tokens: &[TokenTree], edits: &mut Vec<Edit>) {
                     return;
                 };
                 if !is_proof {
-                    code(&list(body.stream()), edits);
+                    code(
+                        &list(body.stream()),
+                        Tail {
+                            function: true,
+                            ..Tail::default()
+                        },
+                        edits,
+                    );
                 }
                 is_proof = false;
                 i = end;
@@ -144,9 +175,30 @@ fn until_semicolon(tokens: &[TokenTree], from: usize) -> usize {
         .unwrap_or(tokens.len())
 }
 
-fn code(tokens: &[TokenTree], edits: &mut Vec<Edit>) {
+fn is_trailing(tokens: &[TokenTree], after: usize) -> bool {
+    tokens[after.min(tokens.len())..]
+        .iter()
+        .all(|t| punct(Some(t)) == ';')
+}
+
+/// Index right after a chain of `{ .. } [else if .. { .. }]* [else { .. }]`.
+fn after_if_else(tokens: &[TokenTree], mut brace: usize) -> usize {
+    loop {
+        let next = brace + 1;
+        if word(tokens.get(next)) != "else" {
+            return next;
+        }
+        let Some((end, _)) = block(tokens, next + 1) else {
+            return tokens.len();
+        };
+        brace = end;
+    }
+}
+
+fn code(tokens: &[TokenTree], tail: Tail, edits: &mut Vec<Edit>) {
     let mut i = 0;
     let mut statement_start = true;
+    let mut pending: Option<(usize, BlockKind)> = None;
     while i < tokens.len() {
         let here = word(tokens.get(i));
         let starts = std::mem::replace(&mut statement_start, false);
@@ -177,9 +229,29 @@ fn code(tokens: &[TokenTree], edits: &mut Vec<Edit>) {
                 statement_start = eq.is_none();
                 continue;
             }
+            "while" | "for" | "loop" => {
+                if let Some((b, _)) = block(tokens, i) {
+                    pending = Some((b, BlockKind::Loop));
+                }
+            }
             "if" => {
                 if let Some(end) = condition(tokens, i + 1) {
                     push_new(&tokens[i + 1], &tokens[end - 1], New::Negated, edits);
+                }
+                if !tail.match_arms
+                    && let Some((b, _)) = block(tokens, i)
+                {
+                    pending = Some((b, BlockKind::IfElse));
+                }
+            }
+            "else" if word(tokens.get(i + 1)) != "if" => {
+                if let Some((b, _)) = block(tokens, i) {
+                    pending = Some((b, BlockKind::IfElse));
+                }
+            }
+            "match" => {
+                if let Some((b, _)) = block(tokens, i) {
+                    pending = Some((b, BlockKind::Match));
                 }
             }
             "Ghost" | "Tracked" => {
@@ -199,11 +271,40 @@ fn code(tokens: &[TokenTree], edits: &mut Vec<Edit>) {
             _ => {}
         }
         if starts && !here.is_empty() {
-            remove(tokens, i, edits);
+            remove(tokens, i, tail, edits);
         }
         match &tokens[i] {
             TokenTree::Group(g) => {
-                code(&list(g.stream()), edits);
+                let inner_tail = if g.delimiter() != Delimiter::Brace {
+                    Tail::default()
+                } else if let Some((_, kind)) = pending.take_if(|(at, _)| *at == i) {
+                    match kind {
+                        BlockKind::Loop => Tail {
+                            function: false,
+                            in_loop: true,
+                            match_arms: false,
+                        },
+                        BlockKind::IfElse if is_trailing(tokens, after_if_else(tokens, i)) => {
+                            Tail {
+                                match_arms: false,
+                                ..tail
+                            }
+                        }
+                        BlockKind::Match if is_trailing(tokens, i + 1) => Tail {
+                            match_arms: true,
+                            ..tail
+                        },
+                        _ => Tail::default(),
+                    }
+                } else if tail.match_arms || (starts && is_trailing(tokens, i + 1)) {
+                    Tail {
+                        match_arms: false,
+                        ..tail
+                    }
+                } else {
+                    Tail::default()
+                };
+                code(&list(g.stream()), inner_tail, edits);
                 statement_start = g.delimiter() == Delimiter::Brace;
             }
             TokenTree::Literal(l) => {
@@ -343,7 +444,7 @@ fn operator(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) -> usize {
 }
 
 /// `x = ..;`, `a.b(..);` and an early `return ..` can be removed and the program still makes sense.
-fn remove(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) {
+fn remove(tokens: &[TokenTree], i: usize, tail: Tail, edits: &mut Vec<Edit>) {
     const NO: &[&str] = &["if", "while", "match", "loop", "for", "fn"];
     const EXITS: &[&str] = &["return", "break", "continue"];
     let here = word(tokens.get(i));
@@ -356,6 +457,16 @@ fn remove(tokens: &[TokenTree], i: usize, edits: &mut Vec<Edit>) {
             return;
         }
         end -= 1;
+    }
+    let at_end = is_trailing(tokens, end + 1);
+    if at_end && here == "return" && tail.function {
+        return;
+    }
+    // A bare `continue` at the end of a loop does nothing; `continue 'label` jumps further out.
+    let bare_continue =
+        here == "continue" && (end == i || (end == i + 1 && punct(tokens.get(end)) == ';'));
+    if at_end && bare_continue && tail.in_loop {
+        return;
     }
     let blocks = tokens[i..end]
         .iter()
@@ -502,6 +613,54 @@ pub fn c(x: u8) -> (r: bool) requires x < 4, ensures r == true { x == 5 }";
         assert_eq!(
             (m.proposal.body.as_str(), m.at.as_str()),
             ("// naïve\na || b", "body:2")
+        );
+    }
+
+    #[test]
+    fn trailing_returns_and_continues_are_not_removed() {
+        // Final `return;` and `return expr;` are not removed, while expressions inside still mutate.
+        assert_eq!(edits("", "a(); return;"), ["remove `a();`"]);
+        assert_eq!(edits("", "a(); return"), ["remove `a();`"]);
+        assert_eq!(edits("", "return x + 1;"), ["`+` to `-`", "`1` to `2`"]);
+        assert_eq!(edits("pub fn h() { a(); return; }", ""), ["remove `a();`"]);
+        assert_eq!(
+            edits("", "if c { return x; } else { return y; }"),
+            ["`c` to `!(c)`"]
+        );
+        assert_eq!(
+            edits(
+                "",
+                "match m { Some(v) => { return v; } None => { return 0; } }"
+            ),
+            ["`0` to `1`"]
+        );
+        // Trailing `continue;` in a loop (direct or at the end of a trailing `if/else`) is not removed.
+        assert_eq!(
+            edits(
+                "",
+                "while c invariant true, decreases 0int { a(); continue; }"
+            ),
+            ["remove `a();`"]
+        );
+        assert_eq!(edits("", "while c { a(); continue }"), ["remove `a();`"]);
+        assert_eq!(
+            edits("", "while c { if a { b(); continue; } else { d(); } }"),
+            ["`a` to `!(a)`", "remove `b();`", "remove `d();`"]
+        );
+        // Early exits, returns inside loops, and labelled continues still get removed.
+        assert_eq!(
+            edits(
+                "",
+                "while c { if a { return; } if b { continue; } d(); continue 'outer; }"
+            ),
+            [
+                "`a` to `!(a)`",
+                "remove `return;`",
+                "`b` to `!(b)`",
+                "remove `continue;`",
+                "remove `d();`",
+                "remove `continue 'outer;`",
+            ]
         );
     }
 }

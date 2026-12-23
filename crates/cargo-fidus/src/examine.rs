@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::cache::Cache;
 use crate::contract::Piece;
-use crate::mutants::{self, Mutant};
+use crate::mutants;
 use crate::parallel::spread;
 use crate::project::{Project, Selection};
 use crate::proposal::Proposal;
@@ -147,8 +147,7 @@ impl Bench<'_> {
     ) -> Result<Mutants> {
         let all = mutants::mutate(proposal)?;
         // If there are too many, take evenly spaced ones, always the same, across all the code.
-        let step = all.len().div_ceil(max_mutants).max(1);
-        let sampled: Vec<&Mutant> = all.iter().step_by(step).collect();
+        let sampled = sample(&all, max_mutants);
         let verdicts = spread(&sampled, self.jobs, |m| {
             let assembled = self.project.assemble_for(piece, &m.proposal, sel);
             Ok(self.cache.verify(self.verus, &assembled)?.0)
@@ -168,5 +167,35 @@ impl Bench<'_> {
             }
         }
         Ok(tally)
+    }
+}
+
+fn sample<T>(items: &[T], limit: usize) -> Vec<&T> {
+    if items.len() <= limit {
+        return items.iter().collect();
+    }
+    (0..limit)
+        .map(|i| &items[i * items.len() / limit])
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_is_smooth_around_the_limit() {
+        for n in [0, 1, 4, 39, 40, 41, 42, 80, 81, 123] {
+            let items: Vec<usize> = (0..n).collect();
+            let picked: Vec<usize> = sample(&items, 40).into_iter().copied().collect();
+            assert_eq!(picked.len(), n.min(40), "n={n}");
+            assert!(
+                picked.windows(2).all(|w| w[0] < w[1]),
+                "not strictly increasing for n={n}: {picked:?}"
+            );
+        }
+        assert_eq!(sample(&[0, 1, 2, 3], 2), vec![&0, &2]);
+        assert_eq!(sample(&[0, 1, 2, 3, 4], 1).len(), 1);
+        assert!(sample(&[0, 1, 2], 0).is_empty());
     }
 }
