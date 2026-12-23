@@ -40,7 +40,7 @@ impl Verdict {
             Self::Rejected {
                 compiles: true,
                 errors,
-            } => errors.iter().all(Failure::ran_out),
+            } => !errors.is_empty() && errors.iter().all(Failure::ran_out),
             _ => false,
         }
     }

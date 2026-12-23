@@ -585,6 +585,40 @@ pub fn easy(n: u64) -> (r: u64)
     assert!(!said.contains("NOT CHECKED"), "{said}");
 }
 
+/// A filler whose proof runs out of effort must be reported as undecided, not as rejected.
+#[test]
+fn examine_warns_when_a_filler_cannot_be_decided() {
+    let contract = SEVEN
+        .replace(
+            "//@piece seven\n",
+            "pub open spec fn hard(f: spec_fn(int) -> int) -> bool {
+    forall|x: int, y: int| #![trigger f(x), f(y)]
+        f(x + y) == f(x) + f(y) && f(x - y) == f(x) - f(y)
+            && f(f(x) * f(y)) == f(x) * f(y) * f(1)
+}
+//@piece seven\n",
+        )
+        .replace(
+            "pub fn seven() -> (r: u64)\n    ensures r == 7,",
+            "#[verifier::rlimit(1)]
+pub fn seven(n: u64, Ghost(f): Ghost<spec_fn(int) -> int>) -> (r: u64)
+    ensures hard(f) ==> f(r as int + 1) * f(n as int + 1) != 77,",
+        );
+    let folder = unsealed(&contract, "");
+    let output = fidus(folder.path(), &["examine", "seven"]);
+    let said = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(
+        said.contains("could not decide whether only returning `0` meets it"),
+        "{said}"
+    );
+    assert!(
+        said.contains("could not decide whether only returning `n` meets it"),
+        "{said}"
+    );
+    assert!(!said.contains("no filler answer"), "{said}");
+}
+
 #[test]
 fn examine_warns_when_the_contract_asks_for_little() {
     let lazy_body = SEVEN
