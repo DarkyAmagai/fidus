@@ -32,7 +32,7 @@ If everything in the next section is correct, then for any input that satisfies 
 3. Verus runs with `--no-cheating` and with the root marked `untrusted`.
 4. fidus checks that Verus saw every piece and the whole file, not only that it ended well.
 
-There are 55 cheats in [the tests](../crates/cargo-fidus/tests/with_verus.rs). `verus --no-cheating` alone accepts 43 of them: 27 are variants of the five [closed holes](#holes-that-are-closed), and the other 16 are `cfg` to compile something other than what was proved, functions that never terminate, declaring itself `trusted`, closing the function early, locks that wait forever, threads, reading a file of the machine while compiling, and three open bugs of Verus that prove `false`. Verus does not promise to stop most of those: its job is a different one.
+There are 62 cheats in [the tests](../crates/cargo-fidus/tests/with_verus.rs). `verus --no-cheating` alone accepts 50 of them: 34 are variants of the five [closed holes](#holes-that-are-closed), and the other 16 are `cfg` to compile something other than what was proved, functions that never terminate, declaring itself `trusted`, closing the function early, locks that wait forever, threads, reading a file of the machine while compiling, and three open bugs of Verus that prove `false`. Verus does not promise to stop most of those: its job is a different one.
 
 ## Holes that are closed
 

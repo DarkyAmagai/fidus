@@ -258,6 +258,34 @@ fn a_ghost_never_does_not_prove_false() {
                 "pub type N = !;\npub proof fn g() ensures false { arbitrary::<N>(); }",
                 "proof { ai_seven::g(); }\n1",
             ),
+            (
+                "",
+                "proof { let f = |u: &()| -> &! { arbitrary() }; if true { *f(&()); } }\n1",
+            ),
+            (
+                "pub open spec fn f<'a>(u: &()) -> &'a ! recommends true { arbitrary() }",
+                "proof { let u = (); if true { *ai_seven::f(&u); } }\n1",
+            ),
+            (
+                "pub open spec fn f(u: &()) -> &&! { arbitrary() }",
+                "proof { let u = (); if true { **ai_seven::f(&u); } }\n1",
+            ),
+            (
+                "pub proof fn f(u: &()) -> &mut ! opens_invariants none { arbitrary() }",
+                "proof { let u = (); if true { *ai_seven::f(&u); } }\n1",
+            ),
+            (
+                "pub proof fn f<'vec>(u: &()) -> &'vec ! { arbitrary() }",
+                "proof { let u = (); if true { *ai_seven::f(&u); } }\n1",
+            ),
+            (
+                "pub proof fn g<'a>() ensures false { let x: &'a != arbitrary(); *x; }",
+                "proof { ai_seven::g(); }\n1",
+            ),
+            (
+                "pub proof fn g<'a>() ensures false { let x: &'a mut != arbitrary(); *x; }",
+                "proof { ai_seven::g(); }\n1",
+            ),
         ],
     );
 }

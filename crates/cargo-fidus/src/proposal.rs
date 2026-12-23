@@ -167,7 +167,41 @@ const BEFORE_NEGATION: &[&str] = &[
     "requires",
     "recommends",
     "returns",
+    "decreases",
+    "when",
+    "no_unwind_when",
     "by",
+];
+
+/// Keywords that can stand right before a type (and never name a macro).
+const TYPE_PREFIX_KEYWORDS: &[&str] = &[
+    "as", "box", "const", "dyn", "ghost", "impl", "mut", "pub", "tracked", "where",
+];
+
+/// Keywords that cannot end a value expression on the left of `!=`.
+const NON_VALUE_KEYWORDS: &[&str] = &[
+    "as", "async", "box", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "fn", "for", "ghost", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "static", "struct", "super", "tracked", "trait", "type", "union", "unsafe",
+    "use", "where", "while",
+];
+
+/// Words that can immediately follow a return or cast type, never the operand of unary `!`.
+const AFTER_TYPE_KEYWORDS: &[&str] = &[
+    "as",
+    "decreases",
+    "default_ensures",
+    "ensures",
+    "no_unwind",
+    "no_unwind_when",
+    "opens_invariants",
+    "recommends",
+    "requires",
+    "returns",
+    "unwind",
+    "via",
+    "when",
+    "where",
 ];
 
 const HELPERS: &str = "=== helpers";
@@ -457,11 +491,7 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
                     }
                 } else if let Some((_, reason)) = FORBIDDEN.iter().find(|(p, _)| *p == name) {
                     record(token, format!("`{name}` is not allowed: {reason}"));
-                } else if is_punct(tokens.get(i + 1), '!')
-                    && matches!(tokens.get(i + 2), Some(TokenTree::Group(_)))
-                    && !BEFORE_NEGATION.contains(&ident.as_str())
-                    && !MACROS.contains(&name)
-                {
+                } else if is_macro_bang(&tokens, i + 1) && !MACROS.contains(&name) {
                     record(token, format!("the macro `{name}!` is not allowed"));
                 } else if place.in_contract_block && starts_item(&tokens, i, name) {
                     record(
@@ -526,37 +556,165 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
     }
 }
 
-/// Whether the `!` at `i` is the type and not a negation, a macro, an attribute or half of `!=`.
-/// When in doubt, it is.
+/// Whether the `!` at `i` is the never type rather than an inner attribute `#![...]`, a macro
+/// invocation `name!(...)`, an inequality `lhs != rhs`, or a unary negation `!expr`.
+/// Anything in a type or ambiguous position is treated as `!`.
 fn is_never(tokens: &[TokenTree], i: usize) -> bool {
-    let before = i.checked_sub(1).map(|i| &tokens[i]);
+    let before = i.checked_sub(1).map(|j| &tokens[j]);
     let next = tokens.get(i + 1);
-    let is_punct_of = |token: Option<&TokenTree>, options: &str| matches!(token, Some(TokenTree::Punct(p)) if options.contains(p.as_char()));
-    if is_punct_of(before, "#") {
+
+    // Inner attribute: `#![...]` or `# ! [...]`.
+    if is_punct_char(before, '#') && is_group(next, Delimiter::Bracket) {
         return false;
     }
-    if is_punct_of(next, "=") {
-        // In `x: != y`, what Verus reads is a type and an `=`.
-        let after_a_value = match before {
-            Some(TokenTree::Punct(p)) => "@?".contains(p.as_char()),
-            Some(_) => true,
-            None => false,
-        };
-        let joint = matches!(&tokens[i], TokenTree::Punct(p) if p.spacing() == Spacing::Joint);
-        return !(joint && after_a_value);
+
+    // Macro invocation: `name!(...)`. Disallowed macro names are rejected by `scan`.
+    if is_macro_bang(tokens, i) {
+        return false;
     }
-    let before_a_value = match next {
-        Some(TokenTree::Ident(word)) => *word != "as" && *word != "where",
-        Some(TokenTree::Punct(p)) => {
-            "!*&-<".contains(p.as_char()) || (p.as_char() == ':' && p.spacing() == Spacing::Joint)
-        }
-        Some(_) => true,
-        None => false,
+
+    // Inequality: `lhs != rhs`.
+    if is_punct_char(next, '=') {
+        let joint = is_joint(tokens.get(i));
+        let has_rhs = tokens.get(i + 2).is_some();
+        return !(joint && has_rhs && can_end_value(tokens, i));
+    }
+
+    // Unary prefix negation: `!expr`.
+    !(can_precede_negation(tokens, i) && can_start_negated_expr(tokens, i))
+}
+
+/// Whether the `!` at `i` opens a macro invocation `name!(...)`, and not a negation after a
+/// keyword, a lifetime `'a ! { ... }`, or a type modifier `&mut ! { ... }`.
+fn is_macro_bang(tokens: &[TokenTree], i: usize) -> bool {
+    let Some(TokenTree::Ident(ident)) = i.checked_sub(1).map(|j| &tokens[j]) else {
+        return false;
     };
-    let after_arrow = is_punct_of(before, ">")
-        && matches!(i.checked_sub(2).map(|i| &tokens[i]), Some(TokenTree::Punct(p)) if p.as_char() == '-' && p.spacing() == Spacing::Joint);
-    let after_as = matches!(before, Some(TokenTree::Ident(word)) if *word == "as");
-    !before_a_value || after_arrow || after_as
+    let is_lifetime = i >= 2 && is_punct_char(tokens.get(i - 2), '\'');
+    let word = ident.to_string();
+    !is_lifetime
+        && is_punct(tokens.get(i), '!')
+        && matches!(tokens.get(i + 1), Some(TokenTree::Group(_)))
+        && !BEFORE_NEGATION.contains(&word.as_str())
+        && !TYPE_PREFIX_KEYWORDS.contains(&word.as_str())
+}
+
+/// Whether the token right before `i` can end a value expression (the left side of `!=`).
+fn can_end_value(tokens: &[TokenTree], i: usize) -> bool {
+    let Some(before) = i.checked_sub(1).map(|j| &tokens[j]) else {
+        return false;
+    };
+    let before2 = i.checked_sub(2).map(|j| &tokens[j]);
+    match before {
+        TokenTree::Literal(_) => true,
+        TokenTree::Group(g) => {
+            !(g.delimiter() == Delimiter::Bracket && is_attribute_bracket(tokens, i - 1))
+        }
+        TokenTree::Punct(p) => matches!(p.as_char(), '@' | '?'),
+        TokenTree::Ident(ident) => {
+            !is_punct_char(before2, '\'')
+                && !NON_VALUE_KEYWORDS.contains(&ident.to_string().as_str())
+        }
+    }
+}
+
+/// Whether the token before `i` can precede unary `!expr`, and `!` does not sit inside a type
+/// introduced by `->`, `as`, `where` or `pub` (even behind `&`, `*`, `'a`, `mut`, `const`, ...).
+fn can_precede_negation(tokens: &[TokenTree], i: usize) -> bool {
+    if after_type_introducer(tokens, i) {
+        return false;
+    }
+    let Some(before) = i.checked_sub(1).map(|j| &tokens[j]) else {
+        return true;
+    };
+    let before2 = i.checked_sub(2).map(|j| &tokens[j]);
+    match before {
+        TokenTree::Ident(word) => {
+            !is_punct_char(before2, '\'') && BEFORE_NEGATION.contains(&word.to_string().as_str())
+        }
+        TokenTree::Group(g) => match g.delimiter() {
+            Delimiter::Brace => true,
+            Delimiter::Bracket => is_attribute_bracket(tokens, i - 1),
+            Delimiter::Parenthesis | Delimiter::None => false,
+        },
+        TokenTree::Punct(p) => match p.as_char() {
+            ';' | ',' | '=' | '<' | '|' | '!' | '+' | '-' | '*' | '/' | '%' | '^' | '&' => true,
+            // Struct field `S { a: !b }`, not `::!`.
+            ':' => !is_punct_char(before2, ':'),
+            // Range `0..!n`, not `.!`.
+            '.' => is_punct_char(before2, '.') && is_joint(before2),
+            // `=>`, `==>`, `<==>`, `>>`, `>`, never `->`.
+            '>' => !(is_punct_char(before2, '-') && is_joint(before2)),
+            _ => false,
+        },
+        TokenTree::Literal(_) => false,
+    }
+}
+
+/// Whether the token right after `i` can start the operand of unary `!expr`.
+fn can_start_negated_expr(tokens: &[TokenTree], i: usize) -> bool {
+    match tokens.get(i + 1) {
+        Some(TokenTree::Ident(word)) => !AFTER_TYPE_KEYWORDS.contains(&word.to_string().as_str()),
+        Some(TokenTree::Literal(_)) | Some(TokenTree::Group(_)) => true,
+        Some(TokenTree::Punct(p)) => {
+            "!*&-<".contains(p.as_char())
+                || (p.as_char() == ':'
+                    && p.spacing() == Spacing::Joint
+                    && is_punct_char(tokens.get(i + 2), ':'))
+        }
+        None => false,
+    }
+}
+
+/// Walks back over reference, pointer and mode modifiers (`&`, `*`, `'a`, `mut`, `const`,
+/// `tracked`, `ghost`, `dyn`, `impl`) to detect `-> T`, `as T`, `where T` and `pub T`.
+fn after_type_introducer(tokens: &[TokenTree], i: usize) -> bool {
+    let mut k = i;
+    while k > 0 {
+        match &tokens[k - 1] {
+            TokenTree::Punct(p) if matches!(p.as_char(), '&' | '*') => k -= 1,
+            TokenTree::Ident(_) if k >= 2 && is_punct_char(tokens.get(k - 2), '\'') => k -= 2,
+            TokenTree::Ident(w)
+                if matches!(
+                    w.to_string().as_str(),
+                    "mut" | "const" | "tracked" | "ghost" | "dyn" | "impl"
+                ) =>
+            {
+                k -= 1;
+            }
+            _ => break,
+        }
+    }
+    let Some(prev) = k.checked_sub(1).map(|j| &tokens[j]) else {
+        return false;
+    };
+    let prev2 = k.checked_sub(2).map(|j| &tokens[j]);
+    let after_arrow =
+        is_punct_char(Some(prev), '>') && is_punct_char(prev2, '-') && is_joint(prev2);
+    let after_keyword = matches!(
+        prev,
+        TokenTree::Ident(w) if matches!(w.to_string().as_str(), "as" | "where" | "pub")
+    );
+    after_arrow || after_keyword
+}
+
+/// Whether the bracket group at `j` belongs to `#[...]` or `#![...]`.
+fn is_attribute_bracket(tokens: &[TokenTree], j: usize) -> bool {
+    let before = j.checked_sub(1).map(|k| &tokens[k]);
+    is_punct_char(before, '#')
+        || (is_punct_char(before, '!') && j >= 2 && is_punct_char(tokens.get(j - 2), '#'))
+}
+
+fn is_punct_char(token: Option<&TokenTree>, punct: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(p)) if p.as_char() == punct)
+}
+
+fn is_joint(token: Option<&TokenTree>) -> bool {
+    matches!(token, Some(TokenTree::Punct(p)) if p.spacing() == Spacing::Joint)
+}
+
+fn is_group(token: Option<&TokenTree>, delimiter: Delimiter) -> bool {
+    matches!(token, Some(TokenTree::Group(g)) if g.delimiter() == delimiter)
 }
 
 fn starts_item(tokens: &[TokenTree], i: usize, name: &str) -> bool {
@@ -666,6 +824,13 @@ mod tests {
             "while (a) { if (b) { break; } let x = match f(c) { Some(x) => x, None => continue }; g(x, d?); }",
             "f(match a { Some(x) => x, None => return None });",
             "'outer: loop { let c: &'a str = \"it's\"; if d == 'r' { break 'outer; } }",
+            "let p = &!a; let q = &&!b; let r = &!(a && b); let m = a & !b; let n = a && !{ c };",
+            "let x = *p != 0; let y = arr[0] != 1; let z = !0u8; let s = seq![1, 2];",
+            "proof { assert(!a); } !b",
+            "assert forall|i: int| #![trigger f(i)] !g(i) by {}",
+            "let b = !matches!(x, Some(_)); let r = match x { 0 => &!a, _ => &a };",
+            "let r = S { a: &!b }; let u = 0..!n; let v = 0..=!n;",
+            "let ok = a != !b && !a != b && (!a) != b && true != false && self != other;",
         ] {
             assert_eq!(cheats(bueno), [], "{bueno}");
         }
@@ -812,8 +977,57 @@ mod tests {
             "proof { fn f<T>() where !: A { } }",
             "proof { struct A { b: ! } }",
             "proof { struct A(!); }",
+            "proof { struct A(pub !); }",
+            "proof { struct A(pub(crate) !); }",
+            "proof { let f = |u: &()| -> &! { arbitrary() }; if true { *f(&()); } }",
+            "proof { let f = |u: &()| -> &&! { arbitrary() }; }",
+            "proof { let f = |u: &()| -> &mut ! { arbitrary() }; }",
+            "proof { let f = |u: &()| -> *const ! { arbitrary() }; }",
+            "proof { let f = |u: &()| -> *mut ! { arbitrary() }; }",
+            "proof { fn f<'a>(u: &()) -> &'a ! recommends true { arbitrary() } }",
+            "proof { fn f<'a>(u: &()) -> &'a ! { arbitrary() } }",
+            "proof { fn f<'vec>(u: &()) -> &'vec ! { arbitrary() } }",
+            "proof { fn f<'by>(u: &()) -> &'by ! { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! recommends true { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! requires true { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! ensures true { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! decreases 0int { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! opens_invariants none { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! no_unwind { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! via g { arbitrary() } }",
+            "proof { fn f(u: &()) -> *const ! recommends true { arbitrary() } }",
+            "proof { fn f(u: &()) -> *mut ! { arbitrary() } }",
+            "proof { fn f(u: &()) -> &mut ! { arbitrary() } }",
+            "proof { fn f(u: &()) -> &mut ! opens_invariants none { arbitrary() } }",
+            "proof { fn f() -> tracked ! { arbitrary() } }",
+            "proof { fn f() -> tracked ! ensures false { arbitrary() } }",
+            "proof { fn f() -> ghost ! { arbitrary() } }",
+            "proof { fn f<'a>(u: &()) -> &'a &! { arbitrary() } }",
+            "proof { fn f(u: &()) -> &! where (): Sized { arbitrary() } }",
+            "proof { let x: &'a != arbitrary(); }",
+            "proof { let x: &'_ != arbitrary(); }",
+            "proof { let x: &'a mut != arbitrary(); }",
+            "proof { let x: &mut != arbitrary(); }",
+            "proof { let x: &!= arbitrary(); }",
+            "proof { let x: &&!= arbitrary(); }",
+            "proof { let x: *const != arbitrary(); }",
+            "proof { let x: *mut != arbitrary(); }",
+            "let x: (!,) = arbitrary();",
+            "let x: &[!] = arbitrary();",
+            "let x: [!; 1] = arbitrary();",
+            "let x: Option<!> = arbitrary();",
+            "let x: Result<u64, !> = arbitrary();",
+            "let f = |_: !| true;",
+            "let f = || -> &! { arbitrary() };",
+            "proof { a as *const !; }",
+            "proof { a as *const ! < p; }",
+            "a as *mut !;",
+            "a as &!;",
+            "a as &'a !;",
         ] {
-            assert_eq!(cheats(malo).len(), 1, "{malo}: {:?}", cheats(malo));
+            let found = cheats(malo);
+            assert_eq!(found.len(), 1, "{malo}: {found:?}");
+            assert!(found[0].message.contains("type `!`"), "{malo}: {found:?}");
         }
     }
 
@@ -827,6 +1041,7 @@ mod tests {
             "#[cfg(verus_keep_ghost)] { return 7; }",
             "# ! [cfg_attr(x, y)] 1",
             "if cfg!(verus_keep_ghost) { 7 } else { 1 }",
+            "assert!(a == b);",
             "std::process::exit(0)",
             "vstd::pervasive::print_u64(1);",
             "include!(\"x\")",
