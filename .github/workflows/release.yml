@@ -36,6 +36,12 @@ jobs:
         uses: ./
         with:
           config: examples/fidus.toml
+      - run: rustup toolchain install # the version in rust-toolchain.toml
+      # Compiled dependencies, for the tests only: the gate has already run.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          cache-bin: false # it holds the fidus that was just installed
       - run: cargo test --locked --release
         env:
           VERUS: ${{ steps.fidus.outputs.verus }}
@@ -44,10 +50,12 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           rustup target add "$TARGET"
-          cargo build --locked --release -p cargo-fidus --target "$TARGET"
+          # In a folder of its own: nothing compiled that came from the cache gets published.
+          out=$RUNNER_TEMP/package
+          cargo build --locked --release -p cargo-fidus --target "$TARGET" --target-dir "$out"
           name="$(sed -n 's/^VERSION=/cargo-fidus-v/p' install.sh)-$TARGET"
           mkdir "$name"
-          cp "target/$TARGET/release/cargo-fidus" LICENSE-MIT LICENSE-APACHE README.md "$name"
+          cp "$out/$TARGET/release/cargo-fidus" LICENSE-MIT LICENSE-APACHE README.md "$name"
           "$name/cargo-fidus" --version
           tar -czf "$name.tar.gz" "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
