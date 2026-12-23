@@ -238,14 +238,22 @@ fn the_body_cannot_change_what_the_contract_means() {
 }
 
 /// In spec code every type has a value, even `!`, and a statement of type `!` makes what follows
-/// unreachable: verus#3787, open when this Verus came out. Compiled, both return 1.
+/// unreachable: verus#3787, open when this Verus came out. Compiled, all of them return 1.
 #[test]
-#[ignore = "open hole: verus#3787 proves false with a ghost value of type `!`"]
 fn a_ghost_never_does_not_prove_false() {
     must_not_be_proved(
         SEVEN,
         &[
             ("", "proof { if true { arbitrary::<!>(); } }\n1"),
+            ("", "proof { if true { let x: != arbitrary(); x; } }\n1"),
+            (
+                "",
+                "proof { let f: spec_fn() -> ! = arbitrary(); if true { f(); } }\n1",
+            ),
+            (
+                "pub type N = <fn() -> ! as FnOnce<()>>::Output;",
+                "proof { if true { arbitrary::<ai_seven::N>(); } }\n1",
+            ),
             (
                 "pub type N = !;\npub proof fn g() ensures false { arbitrary::<N>(); }",
                 "proof { ai_seven::g(); }\n1",

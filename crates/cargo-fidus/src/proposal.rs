@@ -405,6 +405,16 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
                     );
                 }
             }
+            // Verus gives every type a value in ghost code, also `!`, and then takes what follows for
+            // unreachable (verus#3787). A `!` is the only way to name that type.
+            TokenTree::Punct(p) if p.as_char() == '!' && is_never(&tokens, i) => {
+                record(
+                    token,
+                    "the type `!` is not allowed: in ghost code it proves anything. For code that is \
+                     never reached, prove `false` there"
+                        .to_string(),
+                );
+            }
             // rustc takes some letters for others: for it, the Kelvin sign is a `K`.
             TokenTree::Ident(ident) if !ident.to_string().is_ascii() => {
                 record(
@@ -476,6 +486,39 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
             scan(inside, group.stream(), cheats);
         }
     }
+}
+
+/// Whether the `!` at `i` is the type and not a negation, a macro, an attribute or half of `!=`.
+/// When in doubt, it is.
+fn is_never(tokens: &[TokenTree], i: usize) -> bool {
+    let before = i.checked_sub(1).map(|i| &tokens[i]);
+    let next = tokens.get(i + 1);
+    let is_punct_of = |token: Option<&TokenTree>, options: &str| matches!(token, Some(TokenTree::Punct(p)) if options.contains(p.as_char()));
+    if is_punct_of(before, "#") {
+        return false;
+    }
+    if is_punct_of(next, "=") {
+        // In `x: != y`, what Verus reads is a type and an `=`.
+        let after_a_value = match before {
+            Some(TokenTree::Punct(p)) => "@?".contains(p.as_char()),
+            Some(_) => true,
+            None => false,
+        };
+        let joint = matches!(&tokens[i], TokenTree::Punct(p) if p.spacing() == Spacing::Joint);
+        return !(joint && after_a_value);
+    }
+    let before_a_value = match next {
+        Some(TokenTree::Ident(word)) => *word != "as" && *word != "where",
+        Some(TokenTree::Punct(p)) => {
+            "!*&-<".contains(p.as_char()) || (p.as_char() == ':' && p.spacing() == Spacing::Joint)
+        }
+        Some(_) => true,
+        None => false,
+    };
+    let after_arrow = is_punct_of(before, ">")
+        && matches!(i.checked_sub(2).map(|i| &tokens[i]), Some(TokenTree::Punct(p)) if p.as_char() == '-' && p.spacing() == Spacing::Joint);
+    let after_as = matches!(before, Some(TokenTree::Ident(word)) if *word == "as");
+    !before_a_value || after_arrow || after_as
 }
 
 fn starts_item(tokens: &[TokenTree], i: usize, name: &str) -> bool {
@@ -562,6 +605,9 @@ mod tests {
             "proof { use vstd::math::*; } let f = |x: u8| -> (r: u8) requires x < 9 ensures (r) == x { x };",
             "while (i < n) invariant_except_break (i as int) <= n, ensures (i) == n, decreases (n - i) as nat { }",
             "loop invariant a[i], decreases (n - i), { } assert(a) by (nonlinear_arith) requires (b), {}",
+            "if !a && !!b || !*c || !-d < e || !<T as A>::f() || !::a() || !a.b() || !{ c } { }",
+            "assert(s@ != t@); assert(v[0] != 1 && 2 != a && f()? != b && a as u8 != b);",
+            "assert(a ==> !(b)); let c = !d; #![trigger f(a)] g(!a, !(b), [!c]); S { a: !b }",
             "'outer: loop { let c: &'a str = \"it's\"; if d == 'r' { break 'outer; } }",
         ] {
             assert_eq!(cheats(bueno), [], "{bueno}");
@@ -640,6 +686,36 @@ mod tests {
                 body: String::new(),
             };
             assert_eq!(proposal.cheats().len(), count, "{helpers}");
+        }
+    }
+
+    #[test]
+    fn finds_the_never_type_however_it_is_written() {
+        for malo in [
+            "arbitrary::<!>();",
+            "arbitrary::<(!, u8)>();",
+            "arbitrary::<(u8, !)>();",
+            "arbitrary::<[!; 3]>();",
+            "arbitrary::<&'a !>();",
+            "arbitrary::<spec_fn() -> !>();",
+            "let x: ! = arbitrary();",
+            "let x: != arbitrary();",
+            "let x: !;",
+            "let f = |x: !| true;",
+            "let f: spec_fn() -> ! = arbitrary();",
+            "let f = || -> ! { loop { } };",
+            "a as !;",
+            "a as ! == b;",
+            "<! as A>::f();",
+            "proof { fn f() -> ! requires false { } }",
+            "proof { fn f() -> (r: !) { } }",
+            "proof { type A = !; }",
+            "proof { type A =! where; }",
+            "proof { fn f<T>() where !: A { } }",
+            "proof { struct A { b: ! } }",
+            "proof { struct A(!); }",
+        ] {
+            assert_eq!(cheats(malo).len(), 1, "{malo}: {:?}", cheats(malo));
         }
     }
 
