@@ -171,13 +171,18 @@ mod tests {
     }
 
     /// A daemon leaves the group, so it cannot be killed with it, and keeps the pipes open.
-    const DAEMON: &str =
-        "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 20'; echo answer; echo note >&2";
+    const DAEMON: &str = "set -m; sleep 20 & echo answer; echo note >&2";
+
+    fn bash(script: &str) -> Command {
+        let mut c = Command::new("bash");
+        c.args(["-c", script]);
+        c
+    }
 
     #[test]
     fn does_not_wait_for_a_daemon_that_keeps_the_pipes_open() {
         let start = Instant::now();
-        let s = run(sh(DAEMON), "", Duration::from_secs(10))
+        let s = run(bash(DAEMON), "", Duration::from_secs(10))
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -186,7 +191,7 @@ mod tests {
         );
 
         let script = format!("{DAEMON}; sleep 60");
-        let late = run(sh(&script), "", Duration::from_millis(500)).unwrap();
+        let late = run(bash(&script), "", Duration::from_millis(500)).unwrap();
         assert!(late.is_none());
         assert!(start.elapsed() < Duration::from_secs(10));
     }
