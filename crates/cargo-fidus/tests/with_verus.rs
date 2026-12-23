@@ -1129,9 +1129,10 @@ pub fn thirteen() -> (r: u64)
     let short = text(&run(&["prompt", "seven"]));
     assert!(short.contains("fn lucky(n: u64)"), "{short}");
     assert!(!short.contains("fn unlucky"), "{short}");
-    assert!(short.contains("does not use it: `unlucky`"), "{short}");
+    assert!(!short.contains("Left out"), "{short}");
+    assert!(!short.contains("Already proved too"), "{short}");
     assert!(
-        short.contains("\n// pub fn thirteen() -> (r: u64)\n") && !short.contains("Bad luck"),
+        !short.contains("thirteen") && !short.contains("Bad luck"),
         "{short}"
     );
     let full = text(&run(&["prompt", "seven", "--full"]));

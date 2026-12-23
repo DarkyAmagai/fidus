@@ -18,6 +18,13 @@ use crate::prune::Shown;
 use crate::verus::{Verdict, Verus};
 
 const GUIDE: &str = include_str!("../guide.md");
+const STRING_RECIPE: &str = "- For `String`: compare with `==` between two `String`s (in proofs, \
+    compare `s@`); use `s.as_str().unicode_len()`, `s.as_str().get_char(i)`, `r.push(c)` and \
+    `r.push_str(x.as_str())`.\n";
+const SET_RECIPE: &str = "- For `Set`: `vstd::set_lib::lemma_len_subset`.\n";
+const MULTISET_RECIPE: &str = "- For `Multiset`: `to_multiset_build` (add at the end), \
+    `to_multiset_insert` (in the middle) and `lemma_multiset_commutative` (join two), all in \
+    `vstd::seq_lib`.\n";
 /// This many identical failures in a row means it is no longer making progress.
 const STUCK: usize = 3;
 /// How many attempts before the previous one the AI gets a summary of.
@@ -336,29 +343,38 @@ pub fn prompt(
     } else {
         Shown::reached(contract, piece, note, earlier)
     };
-    let mut text = GUIDE.to_string();
-    text += "\n## Contract (you cannot change it)\n\n```rust\n";
-    text += &shown.preamble;
-    if !shown.hidden.is_empty() {
-        let hidden = shown.hidden.join("`, `");
-        text += &format!("\n// Left out, because your piece does not use it: `{hidden}`.\n");
-    }
+    let mut shown_contract = String::new();
+    shown_contract += "\n## Contract (you cannot change it)\n\n```rust\n";
+    shown_contract += &shown.preamble;
     for other in shown.whole {
-        text += "\n// Already proved, you may call it:\n";
-        text += &contract.statement(other);
+        shown_contract += "\n// Already proved, you may call it:\n";
+        shown_contract += &contract.statement(other);
     }
-    if !shown.signature.is_empty() {
-        text += "\n// Already proved too, but about other things:\n";
-    }
-    for other in shown.signature {
-        text += &format!("// {}\n", other.signature());
-    }
-    text += &format!("```\n\n## Your piece: `{}`\n\n```rust\n", piece.name);
-    text += &contract.statement(piece);
-    text += "```\n";
+    shown_contract += &format!("```\n\n## Your piece: `{}`\n\n```rust\n", piece.name);
+    shown_contract += &contract.statement(piece);
+    shown_contract += "```\n";
     if let Some(note) = note {
-        text += &format!("\n## Also\n\n{note}\n");
+        shown_contract += &format!("\n## Also\n\n{note}\n");
     }
+
+    let used = crate::proposal::words(&shown_contract);
+    let mut recipes = String::new();
+    if used.contains("String") || used.contains("str") {
+        recipes += STRING_RECIPE;
+    }
+    if used.contains("Set") || used.contains("ISet") || used.contains("to_set") {
+        recipes += SET_RECIPE;
+    }
+    if used.contains("Multiset") || used.contains("to_multiset") {
+        recipes += MULTISET_RECIPE;
+    }
+
+    let mut text = GUIDE.to_string();
+    if !recipes.is_empty() {
+        text += "\n## Type recipes\n\n";
+        text += &recipes;
+    }
+    text += &shown_contract;
     text
 }
 
@@ -441,4 +457,98 @@ fn record(
     });
     writeln!(log, "{line}")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn prompt_for(contract_text: &str, piece: &str, earlier: &[&str]) -> String {
+        let contract = Contract::parse(Path::new("x.rs"), contract_text).unwrap();
+        let dummy = Proposal::default();
+        let sel: Selection = earlier.iter().map(|&n| (n, &dummy)).collect();
+        prompt(&contract, contract.piece(piece).unwrap(), &sel, None, false)
+    }
+
+    #[test]
+    fn prompt_omits_noise_and_unused_type_recipes() {
+        let text = "use vstd::prelude::*;
+verus! {
+pub open spec fn used(n: u64) -> bool { n == 7 }
+pub open spec fn unused(n: u64) -> bool { n == 13 }
+pub struct Reset { pub x: u64 }
+//@piece other
+pub fn other() -> (r: u64)
+    ensures unused(r),
+{
+    //@body
+}
+//@piece target
+pub fn target(r: Reset) -> (out: u64)
+    ensures used(out),
+{
+    //@body
+}
+//@end
+}
+";
+        let p = prompt_for(text, "target", &["other"]);
+        assert!(!p.contains("Left out"), "{p}");
+        assert!(!p.contains("Already proved too"), "{p}");
+        assert!(!p.contains("unicode_len"), "{p}");
+        assert!(!p.contains("lemma_len_subset"), "{p}");
+        assert!(!p.contains("to_multiset_build"), "{p}");
+        assert!(p.contains("never overflows"), "{p}");
+        assert!(
+            p.contains("Only if the contract is provably contradictory, reply `=== give up`"),
+            "{p}"
+        );
+    }
+
+    #[test]
+    fn prompt_includes_type_recipes_only_when_mentioned() {
+        let make = |sig: &str, ensures: &str| {
+            format!(
+                "use vstd::prelude::*;\nverus! {{\n//@piece f\npub fn f{sig}\n    ensures {ensures},\n{{\n    //@body\n}}\n//@end\n}}\n"
+            )
+        };
+        let with_string = prompt_for(&make("(s: &String) -> (r: u64)", "r == s@.len()"), "f", &[]);
+        assert!(with_string.contains("unicode_len"), "{with_string}");
+        assert!(!with_string.contains("lemma_len_subset"), "{with_string}");
+        assert!(!with_string.contains("to_multiset_build"), "{with_string}");
+
+        let with_str = prompt_for(&make("(s: &str) -> (r: u64)", "r == s@.len()"), "f", &[]);
+        assert!(with_str.contains("unicode_len"), "{with_str}");
+
+        let with_set = prompt_for(
+            &make(
+                "(Ghost(s): Ghost<Set<int>>) -> (r: bool)",
+                "r == s.is_empty()",
+            ),
+            "f",
+            &[],
+        );
+        assert!(with_set.contains("lemma_len_subset"), "{with_set}");
+        assert!(!with_set.contains("unicode_len"), "{with_set}");
+        assert!(!with_set.contains("to_multiset_build"), "{with_set}");
+
+        let with_multiset = prompt_for(
+            &make(
+                "(v: Vec<u64>) -> (r: Vec<u64>)",
+                "r@.to_multiset() == v@.to_multiset()",
+            ),
+            "f",
+            &[],
+        );
+        assert!(
+            with_multiset.contains("to_multiset_build"),
+            "{with_multiset}"
+        );
+        assert!(!with_multiset.contains("unicode_len"), "{with_multiset}");
+        assert!(
+            !with_multiset.contains("lemma_len_subset"),
+            "{with_multiset}"
+        );
+    }
 }

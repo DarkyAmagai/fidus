@@ -14,21 +14,15 @@ use crate::proposal::words;
 /// What a prompt shows of the contract, besides the piece itself.
 pub struct Shown<'a> {
     pub preamble: String,
-    /// The definitions that were left out.
-    pub hidden: Vec<String>,
     /// Pieces shown with their whole contract.
     pub whole: Vec<&'a Piece>,
-    /// Pieces of which only the signature is shown.
-    pub signature: Vec<&'a Piece>,
 }
 
 impl<'a> Shown<'a> {
     pub fn all(contract: &Contract, earlier: Vec<&'a Piece>) -> Self {
         Self {
             preamble: contract.preamble.clone(),
-            hidden: Vec::new(),
             whole: earlier,
-            signature: Vec::new(),
         }
     }
 
@@ -65,9 +59,10 @@ impl<'a> Shown<'a> {
             let mentioned = defined(words);
             mentioned.is_empty() || mentioned.contains(&true)
         };
-        let (whole, signature): (Vec<&Piece>, Vec<&Piece>) = earlier
+        let whole: Vec<&Piece> = earlier
             .into_iter()
-            .partition(|p| wanted.contains(&p.name) || related(&words(&contract.statement(p))));
+            .filter(|p| wanted.contains(&p.name) || related(&words(&contract.statement(p))))
+            .collect();
         for other in &whole {
             wanted.extend(words(&contract.statement(other)));
         }
@@ -78,21 +73,14 @@ impl<'a> Shown<'a> {
 
         let mut preamble = contract.preamble[..start].to_string();
         let mut end = start;
-        let mut hidden = Vec::new();
         for item in &items {
-            match &item.name {
-                Some(name) if !shown.contains(name) => hidden.push(name.clone()),
-                _ => preamble += &contract.preamble[item.text.clone()],
+            if item.name.as_ref().is_none_or(|name| shown.contains(name)) {
+                preamble += &contract.preamble[item.text.clone()];
             }
             end = item.text.end;
         }
         preamble += &contract.preamble[end..];
-        Self {
-            preamble,
-            hidden,
-            whole,
-            signature,
-        }
+        Self { preamble, whole }
     }
 }
 
@@ -284,7 +272,7 @@ pub proof fn lemma_free()
 impl Point {}
 ";
 
-    fn shown(first: &str, second: &str, note: Option<&str>) -> (String, String) {
+    fn shown(first: &str, second: &str, note: Option<&str>) -> (String, bool) {
         let text = format!(
             "{PREAMBLE}
 //@piece one
@@ -307,12 +295,25 @@ pub fn two{second}
             panic!()
         };
         let shown = Shown::reached(&contract, two, note, vec![one]);
-        let signatures: Vec<String> = shown.signature.iter().map(|p| p.signature()).collect();
-        assert_eq!(shown.whole.len() + shown.signature.len(), 1);
-        for name in &shown.hidden {
-            assert!(!shown.preamble.contains(&format!("fn {name}")), "{name}");
-        }
-        (shown.hidden.join(" "), signatures.join(" "))
+        let hidden: Vec<&str> = [
+            "Point",
+            "Unit",
+            "Line",
+            "origin",
+            "long",
+            "apart",
+            "lemma_long",
+            "lemma_apart",
+            "lemma_free",
+        ]
+        .into_iter()
+        .filter(|name| {
+            !shown.preamble.contains(&format!("fn {name}"))
+                && !shown.preamble.contains(&format!("struct {name}"))
+                && !shown.preamble.contains(&format!("enum {name}"))
+        })
+        .collect();
+        (hidden.join(" "), !shown.whole.is_empty())
     }
 
     #[test]
@@ -325,7 +326,7 @@ pub fn two{second}
                 number,
                 None
             ),
-            ("Line long lemma_long".into(), "".into())
+            ("Line long lemma_long".into(), true)
         );
         assert_eq!(
             shown(
@@ -341,19 +342,16 @@ pub fn two{second}
     }
 
     #[test]
-    fn other_functions_are_reduced_to_their_signature() {
+    fn unrelated_earlier_functions_are_left_out() {
         let number = "(\n    n: u64,\n) -> (r: u64)\n    ensures apart(r as int),";
         let point = "(p: &Point) requires origin(*p),";
         assert_eq!(
             shown(number, point, None),
-            (
-                "Line long apart lemma_long lemma_apart".into(),
-                "pub fn one( n: u64, ) -> (r: u64)".into()
-            )
+            ("Line long apart lemma_long lemma_apart".into(), false)
         );
         // Something else may ask for it.
         for note in ["use one", "remember apart"] {
-            assert_eq!(shown(number, point, Some(note)).1, "", "{note}");
+            assert!(shown(number, point, Some(note)).1, "{note}");
         }
     }
 
