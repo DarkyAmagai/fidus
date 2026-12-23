@@ -456,7 +456,8 @@ fn append_with_imports(
     let start = text.lines().count() + 1;
     let body = body.trim_end_matches('\n');
     let mut split = inner_attrs_end(body);
-    if split > 0 && !body[..split].ends_with(']') {
+    let ends_delimited = body[..split].ends_with(']') || body[..split].ends_with("*/");
+    if split > 0 && !ends_delimited {
         if let Some(nl) = body[split..].find('\n') {
             split += nl + 1;
         } else {
@@ -464,7 +465,7 @@ fn append_with_imports(
         }
     }
     *text += &body[..split];
-    if split > 0 && body[..split].ends_with(']') {
+    if split > 0 && ends_delimited {
         *text += " ";
     }
     *text += &format!(
@@ -618,6 +619,20 @@ pub fn max() -> u64 { 3 }\n";
             !assembled_c.text.contains("use ai_b::"),
             "{}",
             assembled_c.text
+        );
+
+        // Leading block inner doc comments (`/*! ... */`) keep the code after them inside the wrapper.
+        let doc_block = Proposal {
+            helpers: helpers.into(),
+            body: "/*! inner doc */ ok_exec()".into(),
+        };
+        let assembled_d = c.assemble(|_| Some(&doc_block), "b");
+        assert!(
+            assembled_d.text.contains(
+                "/*! inner doc */ { #[allow(unused_imports)] use ai_b::{ok_exec}; ok_exec()"
+            ),
+            "{}",
+            assembled_d.text
         );
     }
 }
