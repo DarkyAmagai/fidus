@@ -121,7 +121,7 @@ What it does **not** guarantee:
 
 It also has a cost. The proof is usually much longer than the code: the LEB128 reader takes 129 lines, and an unproved one fits in 8. Use it where a mistake is expensive.
 
-We tried 24 ways to cheat and none got through. Verus alone accepts half of them, because stopping them is not its job. The details and the known gaps are in [the threat model](docs/THREAT-MODEL.md), and the numbers in [the measurements](measurements/README.md).
+We tried 55 ways to cheat and none gets through. Verus alone accepts 43 of them, because stopping them is not its job. The details and the known gaps are in [the threat model](docs/THREAT-MODEL.md), and the numbers in [the measurements](measurements/README.md).
 
 ## What comes from Rattle
 

@@ -161,16 +161,16 @@ fn no_cheat_passes() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-// Open holes: each proposal breaks the contract and is proved anyway. They are ignored so the suite
-// stays green; run them with `cargo test -- --ignored`. Whoever closes one removes its `#[ignore]`.
+// Holes that were open: Verus alone proves every one of these proposals, and each breaks its contract.
+// The threat model counts them.
 
 fn must_not_be_proved(contract: &str, proposals: &[(&str, &str)]) {
-    let proved: Vec<&str> = proposals
+    let passed: Vec<&str> = proposals
         .iter()
-        .filter(|(helpers, body)| propose_to(contract, helpers, body).1["verdict"] == "proved")
+        .filter(|(helpers, body)| propose_to(contract, helpers, body).1["verdict"] != "cheat")
         .map(|(_, body)| *body)
         .collect();
-    assert!(proved.is_empty(), "proved:\n{}", proved.join("\n"));
+    assert!(passed.is_empty(), "not stopped:\n{}", passed.join("\n"));
 }
 
 /// proc_macro2 reads `'r"\"` as a quote and a whole raw string. rustc reads the label `'r` and a
