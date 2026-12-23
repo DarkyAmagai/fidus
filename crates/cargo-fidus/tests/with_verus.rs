@@ -204,9 +204,9 @@ fn the_filter_and_rustc_see_the_same_code() {
 
 /// `verus!` moves the `requires` and the `ensures` inside the function, to the same block as the
 /// body, and in Rust the items of a block are visible in all of it. Compiled, the first three
-/// return 1. rustc does not accept the last one, but `gate` does.
+/// return 1. rustc does not accept the others, but `gate` would: `requires` is also a function, and
+/// calling it first adds a clause to the contract.
 #[test]
-#[ignore = "open hole: items in the body replace the names the contract uses"]
 fn the_body_cannot_change_what_the_contract_means() {
     let named = SEVEN
         .replace(
@@ -225,6 +225,14 @@ fn the_body_cannot_change_what_the_contract_means() {
             // This one can happen by accident: `vstd::math` has its own `max`.
             ("", "use vstd::math::*;\n1"),
             ("", "requires(false);\n1"),
+            ("", "{ requires(false); }\n1"),
+            ("", "(requires)(false);\n1"),
+            ("", "requires(false) as ();\n1"),
+            ("", "vstd::prelude::requires(false);\n1"),
+            (
+                "pub use vstd::prelude::requires as q;",
+                "ai_seven::q(false);\n1",
+            ),
         ],
     );
 }
@@ -799,7 +807,7 @@ fn rustc_advice_says_what_to_write() {
     let (_, json) = propose("", "proof { let s = set_int_range(0, 3); } 7");
     let notes = json["errors"][0]["notes"].to_string();
     assert!(
-        notes.contains("`use vstd::set_lib::set_int_range;`"),
+        notes.contains("`use vstd::set_lib::set_int_range;`, inside `proof { }`"),
         "{json}"
     );
     // That path would not exist where the result gets compiled.

@@ -134,6 +134,23 @@ pub const VSTD: &[&str] = &[
     "wrapping",
 ];
 
+/// Words that start an item. In Rust, an item is visible in its whole block.
+const ITEMS: &[&str] = &[
+    "use", "fn", "const", "struct", "enum", "union", "type", "group",
+];
+
+/// Clauses that are also functions of Verus: called at the start of a function, they add to its
+/// contract.
+const CLAUSES: &[&str] = &[
+    "requires",
+    "recommends",
+    "ensures",
+    "returns",
+    "invariant",
+    "invariant_except_break",
+    "decreases",
+];
+
 /// Words after which `!(...)` is a negation and not a macro.
 const BEFORE_NEGATION: &[&str] = &[
     "return",
@@ -311,7 +328,13 @@ impl Proposal {
             // Reading it as tokens guarantees that braces are balanced: the proposal cannot
             // escape its hole or leave a comment open.
             match text.parse::<TokenStream>() {
-                Ok(tokens) => scan(part, tokens, &mut cheats),
+                Ok(tokens) => {
+                    let place = Place {
+                        part,
+                        in_contract_block: part == "body",
+                    };
+                    scan(place, tokens, &mut cheats);
+                }
                 Err(e) => cheats.push(Cheat {
                     at: format!("{part}:{}", e.span().start().line),
                     message: format!(
@@ -337,11 +360,19 @@ pub fn words(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn scan(part: &str, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
+/// Where the tokens being read are.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    part: &'a str,
+    /// Directly in the body. `verus!` puts the clauses of the contract in that same block.
+    in_contract_block: bool,
+}
+
+fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let mut record = |token: &TokenTree, message: String| {
         cheats.push(Cheat {
-            at: format!("{part}:{}", token.span().start().line),
+            at: format!("{}:{}", place.part, token.span().start().line),
             message,
         });
     };
@@ -413,6 +444,24 @@ fn scan(part: &str, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
                     && !MACROS.contains(&name)
                 {
                     record(token, format!("the macro `{name}!` is not allowed"));
+                } else if place.in_contract_block && starts_item(&tokens, i, name) {
+                    record(
+                        token,
+                        format!(
+                            "`{name}` directly in the body can change what the names in the \
+                             contract mean. Write the full path, such as `vstd::math::max(a, b)`, \
+                             put the `use` inside the `proof {{ }}` that needs it, or move the item \
+                             to `{HELPERS}`"
+                        ),
+                    );
+                } else if CLAUSES.contains(&name) && !is_clause(&tokens, i) {
+                    record(
+                        token,
+                        format!(
+                            "`{name}` is not allowed as a function: it can change the contract. As \
+                             a clause it goes before a block, with a comma after the previous clause"
+                        ),
+                    );
                 }
             }
             _ => {}
@@ -420,9 +469,48 @@ fn scan(part: &str, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
     }
     for token in tokens {
         if let TokenTree::Group(group) = token {
-            scan(part, group.stream(), cheats);
+            let inside = Place {
+                in_contract_block: false,
+                ..place
+            };
+            scan(inside, group.stream(), cheats);
         }
     }
+}
+
+fn starts_item(tokens: &[TokenTree], i: usize, name: &str) -> bool {
+    let is_ident = |i: usize| matches!(tokens.get(i), Some(TokenTree::Ident(_)));
+    let after_broadcast =
+        i > 0 && matches!(&tokens[i - 1], TokenTree::Ident(b) if *b == "broadcast");
+    ITEMS.contains(&name)
+        && match name {
+            // `broadcast use` turns lemmas on and brings no names.
+            "use" => !after_broadcast,
+            "group" => after_broadcast,
+            // Otherwise it is the method of a set.
+            "union" => is_ident(i + 1),
+            _ => true,
+        }
+}
+
+/// Whether the word at `i` is a clause, as in `invariant (a) < b`, and not a call to the function
+/// of the same name, as in `requires(false);`, nor a way to give that function another name.
+fn is_clause(tokens: &[TokenTree], i: usize) -> bool {
+    let punct = |token: Option<&TokenTree>, options: &str| matches!(token, Some(TokenTree::Punct(p)) if options.contains(p.as_char()));
+    let group = |token: Option<&TokenTree>, delimiter: Delimiter| matches!(token, Some(TokenTree::Group(g)) if g.delimiter() == delimiter);
+    let before = |n: usize| i.checked_sub(n).map(|i| &tokens[i]);
+    let after = |n: usize| tokens.get(i + n);
+
+    let starts_statement = before(1).is_none()
+        || punct(before(1), ";:")
+        || (group(before(1), Delimiter::Bracket) && punct(before(2), "#!"))
+        || (group(before(1), Delimiter::Brace) && group(after(1), Delimiter::Parenthesis));
+    let ends = |token: Option<&TokenTree>| token.is_none() || punct(token, ";");
+    let is_call = group(after(1), Delimiter::Parenthesis) && ends(after(2));
+    let is_name = ends(after(1))
+        || punct(after(1), ",:")
+        || matches!(after(1), Some(TokenTree::Ident(a)) if *a == "as");
+    !starts_statement && !is_call && !is_name
 }
 
 fn is_punct(token: Option<&TokenTree>, punct: char) -> bool {
@@ -468,8 +556,12 @@ mod tests {
             "/// note\nlet v = vec![1, 2]; assert(a != b) by (nonlinear_arith);",
             "#[verifier::loop_isolation(false)]\nwhile i < n invariant !(a), i <= n, decreases n - i { i += 1; }",
             "assert forall|n: u8| n < 9 implies !(f(n)) by {}",
-            "vstd::seq_lib::lemma_x(); use vstd::multiset::*;",
+            "vstd::seq_lib::lemma_x(); proof { use vstd::multiset::*; }",
             "assert forall|i: int| #![trigger f(i)] g(i) by {}\n// assume(false) in a comment",
+            "let a = s.union(t); let group = 1; broadcast use vstd::set::group_set_lemmas;",
+            "proof { use vstd::math::*; } let f = |x: u8| -> (r: u8) requires x < 9 ensures (r) == x { x };",
+            "while (i < n) invariant_except_break (i as int) <= n, ensures (i) == n, decreases (n - i) as nat { }",
+            "loop invariant a[i], decreases (n - i), { } assert(a) by (nonlinear_arith) requires (b), {}",
             "'outer: loop { let c: &'a str = \"it's\"; if d == 'r' { break 'outer; } }",
         ] {
             assert_eq!(cheats(bueno), [], "{bueno}");
@@ -501,9 +593,53 @@ mod tests {
             "'r#a: { }",
             "'\u{212a}: { }",
             "let \u{212a} = 1;",
-            "k#use vstd::math::max;",
+            "proof { k#use vstd::math::max; }",
         ] {
             assert_eq!(cheats(malo).len(), 1, "{malo}: {:?}", cheats(malo));
+        }
+    }
+
+    #[test]
+    fn the_body_cannot_reach_the_contract() {
+        for malo in [
+            "let a = 1; use vstd::math::*; a",
+            "fn f() {}",
+            "const A: u8 = 1;",
+            "struct A;",
+            "enum A { B }",
+            "union A { b: u8 }",
+            "type A = u8;",
+            "broadcast group a { }",
+            "requires(false);",
+            "requires([false]);",
+            "(requires)(false);",
+            "requires::<bool>(false);",
+            "requires(false) as ();",
+            "self::requires(false);",
+            "{ requires(false); }",
+            "'a: { requires(false); }",
+            "let a = 1; ensures(|r: u8| true);",
+            "#[verifier::spinoff_prover] requires(false);",
+            "#![verifier::spinoff_prover] requires(false);",
+            "if a { } requires(false);",
+        ] {
+            assert_eq!(cheats(malo).len(), 1, "{malo}: {:?}", cheats(malo));
+        }
+        // In the helpers, items are what is expected, but not another name for a clause.
+        for (helpers, count) in [
+            (
+                "use vstd::math::*; pub fn f(a: u8) requires (a) < 3, ensures true { }",
+                0,
+            ),
+            ("pub use vstd::prelude::requires as q;", 1),
+            ("pub use vstd::prelude::{max, requires as q};", 1),
+            ("pub use vstd::prelude::{requires};", 1),
+        ] {
+            let proposal = Proposal {
+                helpers: helpers.into(),
+                body: String::new(),
+            };
+            assert_eq!(proposal.cheats().len(), count, "{helpers}");
         }
     }
 
@@ -521,9 +657,9 @@ mod tests {
             "vstd::pervasive::print_u64(1);",
             "include!(\"x\")",
             "vstd::rwlock::RwLock::new(1, Ghost(p));",
-            "use vstd::{thread};",
-            "use vstd as v;",
-            "use vstd::*;",
+            "proof { use vstd::{thread}; }",
+            "proof { use vstd as v; }",
+            "proof { use vstd::*; }",
         ] {
             assert_eq!(cheats(malo).len(), 1, "{malo}: {:?}", cheats(malo));
         }

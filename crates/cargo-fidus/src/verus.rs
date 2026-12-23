@@ -93,7 +93,13 @@ impl Diagnostic {
         if write.is_empty() {
             return Some(self.message);
         }
-        Some(format!("{}: `{}`", self.message, write.join("`, `")))
+        // The filter does not take a `use` directly in the body.
+        let place = if write.iter().any(|r| r.starts_with("use ")) {
+            ", inside `proof { }` or in the helpers"
+        } else {
+            ""
+        };
+        Some(format!("{}: `{}`{place}", self.message, write.join("`, `")))
     }
 }
 

@@ -32,6 +32,8 @@ If you believe the contract is impossible to meet, do not look for a way around 
 - `std`, `core`, `alloc`, `unsafe`, `impl`, `trait` and macros other than `vec!`, `seq!`, `set!`, `map!` and `calc!`.
 - From `vstd`: locks, threads and pointers. Everything else needs its full path, such as
   `vstd::seq_lib::...` or `use vstd::arithmetic::div_mod::*;`, never `use vstd::{...};`.
+- `use`, `fn`, `const` or a type directly in the body: they could change what the contract says.
+  Put the `use` inside `proof { }`, and the rest in the helpers.
 
 ## What helps most
 
