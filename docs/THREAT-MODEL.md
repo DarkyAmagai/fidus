@@ -57,4 +57,4 @@ Each of these let a proposal that breaks its contract come out as `proved` and p
 - **Verus reads the file as the edition set in `fidus.toml` (2024 by default)**, not the one in your `Cargo.toml`. Set `edition = "2021"` if your crate uses Rust 2021, so Verus and rustc read it the same way.
 - **`seal` cannot always tell whether a `requires` is possible.** If the prover gives up before deciding, it seals and says so. Then it is up to you to find one input that satisfies it.
 
-Nobody outside the project has audited fidus. If you find a cheat that passes, open an issue with the proposal: it becomes one more test.
+Nobody outside the project has audited fidus. If you find a cheat that passes, report it privately through [GitHub Security Advisories](https://github.com/DarkyAmagai/fidus/security/advisories/new) instead of opening a public issue: once fixed, it becomes one more test.
