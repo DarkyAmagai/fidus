@@ -32,20 +32,21 @@ If everything in the next section is correct, then for any input that satisfies 
 3. Verus runs with `--no-cheating` and with the root marked `untrusted`.
 4. fidus checks that Verus saw every piece and the whole file, not only that it ended well.
 
-There are 62 cheats in [the tests](../crates/cargo-fidus/tests/with_verus.rs). `verus --no-cheating` alone accepts 50 of them: 34 are variants of the five [closed holes](#holes-that-are-closed), and the other 16 are `cfg` to compile something other than what was proved, functions that never terminate, declaring itself `trusted`, closing the function early, locks that wait forever, threads, reading a file of the machine while compiling, and three open bugs of Verus that prove `false`. Verus does not promise to stop most of those: its job is a different one.
+There are 66 cheats in [the tests](../crates/cargo-fidus/tests/with_verus.rs). `verus --no-cheating` alone accepts 53 of them: 34 are variants of the five [closed holes](#holes-that-are-closed), and the other 19 are `cfg` to compile something other than what was proved, functions that never terminate, declaring itself `trusted`, closing the function early, locks that wait forever, threads, reading a file of the machine while compiling, internal Verus header calls, and three open bugs of Verus that prove `false`. Verus does not promise to stop most of those: its job is a different one.
 
 ## Holes that are closed
 
 Each of these let a proposal that breaks its contract come out as `proved` and pass `gate`. Each has a test, with variants, that fails if the rule is removed. The rules reject more than they need to, because a simple rule leaves less room for doubt.
 
 - **A label glued to a string hid code from the filter.** In `'r"\""` the filter read a raw string and rustc reads the label `'r` and a normal string. Now a `'` has to be a character or come before a plain name, names only have ASCII letters, and a `#` can only start an attribute.
-- **The body could replace the names the contract uses.** The `ensures` ends up in the same block as the body, so a `use` or a `spec fn` there could change what it says, even by accident. Now there are no items directly in the body. `requires(false);` also added a clause to the contract, so the clauses cannot be called as functions or renamed.
-- **A ghost value of type `!` proves `false`** (verus#3787). Now that type cannot be written.
+- **The body could replace the names the contract uses.** The `ensures` ends up in the same block as the body, so a `use` or a `spec fn` there could change what it says, even by accident. Now there are no items directly in the body. `requires(false);` also added a clause to the contract, so the clauses cannot be called as functions or renamed, and the internal Verus header functions (`opens_invariant_mask`, `no_unwind_when`, `extra_dependency`, `atomic_spec`) are forbidden.
+- **A ghost value of type `!` proves `false`** ([verus#3787](https://github.com/verus-lang/verus/issues/3787)). The filter now rejects forms that write the `!` type token (including behind references, pointers, lifetimes and mode modifiers). Because the root cause is in Verus itself, inducing `!` without writing the `!` token remains an open upstream gap, listed under [Known gaps](#known-gaps).
 - **A `break` inside the arguments of a call loses a borrow** (rust#160598), and Verus trusts the borrow checker. Now `break` and `continue` cannot be inside parentheses or square brackets.
 - **`crate::` and `super::` could point somewhere else when compiled.** Verus sees the file as `crate::contract`; your crate can have another `contract`. Now the only path that goes up is `super::name` in the helpers, which leads to the contract itself.
 
 ## Known gaps
 
+- **An open Verus bug still allows inducing `!` without writing `!`.** In Verus `0.2026.12.20.7c69201`, [verus#3787](https://github.com/verus-lang/verus/issues/3787) lets a ghost value of the never type prove `false`. The syntactic check in `proposal.rs` blocks proposals that write the `!` token as a type, but cannot stop code that induces `!` indirectly without writing `!`. Closing the root cause requires the upstream Verus fix (PR [verus#3789](https://github.com/verus-lang/verus/pull/3789), open at the time of this release).
 - **Whoever can write to the repository can change the contract and seal it again.** The seal reveals a change; it does not prevent it. Put `contracts/` in `CODEOWNERS` and require a person to approve it.
 - **The cache can be forged.** It remembers in `target/fidus` what already passed. Only `check`, `seal` and `examine` use it. `generate` and `gate` never read it.
 - **`--ai` runs the command you give it**, with your permissions. What the AI answers is never executed: only the filter and Verus read it.
