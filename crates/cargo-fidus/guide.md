@@ -34,6 +34,7 @@ If you believe the contract is impossible to meet, do not look for a way around 
   `vstd::seq_lib::...` or `use vstd::arithmetic::div_mod::*;`, never `use vstd::{...};`.
 - `use`, `fn`, `const` or a type directly in the body: they could change what the contract says.
   Put the `use` inside `proof { }`, and the rest in the helpers.
+- `crate::` and, in the body, `super::`. What the contract defines is used by its name alone.
 - `break` or `continue` inside the arguments of a call: put the value in a `let` first.
 
 ## What helps most

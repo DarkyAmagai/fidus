@@ -296,9 +296,8 @@ if before == s.x {{ 7 }} else {{ 1 }}"
 }
 
 /// Verus proves the file as `crate::contract`, but it is compiled wherever `output` says. In a crate
-/// with its own `mod contract { pub fn base() -> u64 { 1 } }`, both call that one and return 1.
+/// with its own `mod contract { pub fn base() -> u64 { 1 } }`, all of them call that one and return 1.
 #[test]
-#[ignore = "open hole: paths through the crate root change meaning when compiled"]
 fn a_path_means_the_same_when_compiled() {
     let with_base = SEVEN.replace(
         "//@piece",
@@ -309,6 +308,15 @@ fn a_path_means_the_same_when_compiled() {
         &[
             ("", "crate::contract::base()"),
             ("", "super::contract::base()"),
+            ("", "self::super::contract::base()"),
+            (
+                "pub use super::super::contract::base as other;",
+                "ai_seven::other()",
+            ),
+            (
+                "pub use super::{super::contract::base as other};",
+                "ai_seven::other()",
+            ),
         ],
     );
 }

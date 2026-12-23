@@ -333,6 +333,8 @@ impl Proposal {
                         part,
                         in_contract_block: part == "body",
                         in_arguments: false,
+                        in_path: false,
+                        in_visibility: false,
                     };
                     scan(place, tokens, &mut cheats);
                 }
@@ -369,6 +371,10 @@ struct Place<'a> {
     in_contract_block: bool,
     /// Inside some parentheses or square brackets, at any depth.
     in_arguments: bool,
+    /// Inside the braces of a path, as in `use super::{a, b};`.
+    in_path: bool,
+    /// Inside the parentheses of `pub(...)` or `open(...)`.
+    in_visibility: bool,
 }
 
 fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
@@ -467,6 +473,20 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
                              to `{HELPERS}`"
                         ),
                     );
+                } else if ["crate", "super"].contains(&name)
+                    // `pub(crate)` only says who can see it.
+                    && !(place.in_visibility && tokens.len() == 1)
+                    && (name == "crate" || !leads_to_contract(place, &tokens, i))
+                {
+                    record(
+                        token,
+                        format!(
+                            "`{name}` is not allowed here: the code is compiled in another crate, \
+                             where that path can be something else. What the contract defines is \
+                             used by its name alone, and only the helpers can also write \
+                             `super::name`"
+                        ),
+                    );
                 } else if place.in_arguments && ["break", "continue"].contains(&name) {
                     // rustc forgets that the other arguments are borrowed (rust#160598), and Verus
                     // trusts it. Leaving with `return` or `?` does not have that problem.
@@ -491,11 +511,14 @@ fn scan(place: Place, tokens: TokenStream, cheats: &mut Vec<Cheat>) {
             _ => {}
         }
     }
-    for token in tokens {
+    for (i, token) in tokens.iter().enumerate() {
         if let TokenTree::Group(group) = token {
             let inside = Place {
                 in_contract_block: false,
                 in_arguments: place.in_arguments || group.delimiter() != Delimiter::Brace,
+                in_path: place.in_path || after_path_separator(&tokens, i),
+                in_visibility: i > 0
+                    && matches!(&tokens[i - 1], TokenTree::Ident(w) if *w == "pub" || *w == "open"),
                 ..place
             };
             scan(inside, group.stream(), cheats);
@@ -569,6 +592,23 @@ fn is_clause(tokens: &[TokenTree], i: usize) -> bool {
         || punct(after(1), ",:")
         || matches!(after(1), Some(TokenTree::Ident(a)) if *a == "as");
     !starts_statement && !is_call && !is_name
+}
+
+fn is_colon(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Punct(p) if p.as_char() == ':')
+}
+
+/// Whether what is at `i` comes after `::`, and not after the `:` of a type or a label.
+fn after_path_separator(tokens: &[TokenTree], i: usize) -> bool {
+    i > 1 && is_colon(&tokens[i - 1]) && is_colon(&tokens[i - 2])
+}
+
+/// `super::name` in the helpers, with a single `super`: their parent is the contract.
+fn leads_to_contract(place: Place, tokens: &[TokenTree], i: usize) -> bool {
+    place.part == "helpers"
+        && !place.in_path
+        && !after_path_separator(tokens, i)
+        && tokens.get(i + 1).is_some_and(is_colon)
 }
 
 fn is_punct(token: Option<&TokenTree>, punct: char) -> bool {
@@ -704,6 +744,47 @@ mod tests {
             };
             assert_eq!(proposal.cheats().len(), count, "{helpers}");
         }
+    }
+
+    #[test]
+    fn a_path_may_only_lead_to_the_contract() {
+        for (helpers, count) in [
+            ("use super::*; use super::{a, b}; use super::a as c;", 0),
+            (
+                "fn f(e: super::E) -> u8 { 'a: { super::g(S { a: super::h() }) } }",
+                0,
+            ),
+            ("pub(crate) fn f() { super::g(); self::f(); }", 0),
+            (
+                "pub(super) open(crate) spec fn f() -> bool { super::g() }",
+                0,
+            ),
+            ("use crate::contract::a;", 1),
+            ("use crate as c;", 1),
+            ("use {crate::contract::a};", 1),
+            ("fn f() { super::super::contract::a() }", 1),
+            ("use self::super::super::contract::a;", 2),
+            ("use super::{super::contract::a};", 1),
+            ("use super::{b, {super::contract::a}};", 1),
+            ("use super as s;", 1),
+            ("pub(in super::super) fn f() {}", 1),
+            ("pub(in crate::contract) fn f() {}", 1),
+        ] {
+            let proposal = Proposal {
+                helpers: helpers.into(),
+                body: String::new(),
+            };
+            let cheats = proposal.cheats();
+            assert_eq!(cheats.len(), count, "{helpers}: {cheats:?}");
+        }
+        for malo in [
+            "super::contract::a()",
+            "crate::contract::a()",
+            "f(super::a())",
+        ] {
+            assert_eq!(cheats(malo).len(), 1, "{malo}");
+        }
+        assert_eq!(cheats("self::a()"), []);
     }
 
     #[test]
