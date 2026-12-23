@@ -211,9 +211,19 @@ pub fn run(
         let Some(output) = process::run(command, &prompt, options.ai_timeout)? else {
             return Ok(gave_up("the AI did not answer in time".into()));
         };
+        if output.incomplete {
+            eprintln!(
+                "attempt {attempt}: warning: the AI output may be incomplete (a process kept its pipes open)"
+            );
+        }
         if output.code != Some(0) {
+            let cut = if output.incomplete {
+                " (output incomplete: a process kept its pipes open)"
+            } else {
+                ""
+            };
             return Ok(gave_up(format!(
-                "the AI command failed: {}",
+                "the AI command failed{cut}: {}",
                 output.stderr.trim()
             )));
         }
@@ -222,6 +232,11 @@ pub fn run(
         let mut proved = false;
         let previous = history.iter().rev().find_map(|a| a.proposal.as_ref());
         let (text, response, mut proposal) = match Proposal::read(&output.stdout, previous) {
+            Err(e) if output.incomplete => {
+                return Ok(gave_up(format!(
+                    "the AI output was incomplete (a process kept its pipes open): {e}"
+                )));
+            }
             Err(e) => (
                 output.stdout,
                 json!({"verdict": "malformed", "errors": [e.to_string()]}),

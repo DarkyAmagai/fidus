@@ -250,12 +250,17 @@ impl Verus {
             code,
             stdout,
             stderr,
+            incomplete,
         }) = process::run(command, "", self.timeout)?
         else {
             return Ok(Verdict::TimedOut {
                 seconds: self.timeout.as_secs(),
             });
         };
+        ensure!(
+            !incomplete,
+            "Verus output was incomplete (its pipes stayed open after it exited)"
+        );
 
         let errors = read_failures(&stderr, assembled);
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();

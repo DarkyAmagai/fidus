@@ -1090,3 +1090,69 @@ fn generate_changes_nothing_unless_every_contract_passes() {
     assert!(after.contains("3 + 4"));
     assert!(run(&["gate"]).status.success());
 }
+
+#[test]
+fn incomplete_output_from_verus_or_ai_is_reported() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = unsealed(SEVEN, "");
+    let real_verus = std::env::var("VERUS").unwrap_or_else(|_| "verus".into());
+    let fake_verus = folder.path().join("fake-verus.sh");
+    // Emits a diagnostic on stderr and truncated JSON on stdout while a daemon holds the pipes.
+    std::fs::write(
+        &fake_verus,
+        format!(
+            "#!/bin/sh
+if [ \"$1\" = \"--version\" ]; then
+    exec \"{real_verus}\" --version
+fi
+perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 20'
+printf '{{\"level\":\"error\",\"message\":\"boom\",\"spans\":[]}}\n' >&2
+printf '{{\"verification-results\":'
+exit 1
+"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_verus, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Without knowing the output was cut off, `seal` read truncated JSON as `compiles: false`
+    // and blamed the contract.
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-fidus"))
+        .args(["fidus", "seal", "seven"])
+        .env("VERUS", &fake_verus)
+        .current_dir(folder.path())
+        .output()
+        .unwrap();
+    let said = text(&output);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(said.contains("incomplete"), "{said}");
+    assert!(!said.contains("the contract has an error"), "{said}");
+    assert!(!said.contains("without saying why"), "{said}");
+
+    // Same for `--ai`: truncated output while pipes stayed open must not be blamed as `malformed`.
+    let folder = project(SEVEN);
+    let ai = "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 20'; printf '=== helpers\\n'";
+    let output = fidus(folder.path(), &["loop", "seven", "--ai", ai, "--max", "2"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    assert_eq!(json["attempts"], 1, "{json}");
+    assert!(
+        json["reason"].as_str().unwrap_or("").contains("incomplete"),
+        "{json}"
+    );
+
+    // If `--ai` left a daemon holding the pipes open but did write a valid proposal, it still
+    // warns and lets Verus check it.
+    let ai_ok =
+        "perl -MPOSIX -e 'exit if fork; POSIX::setsid(); sleep 20'; printf '=== body\\n7\\n'";
+    let output = fidus(
+        folder.path(),
+        &["loop", "seven", "--ai", ai_ok, "--max", "2"],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{json}\n{err}");
+    assert_eq!(json["outcome"], "proved", "{json}");
+    assert!(err.contains("may be incomplete"), "{err}");
+}

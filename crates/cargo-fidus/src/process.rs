@@ -3,7 +3,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,10 +19,21 @@ pub struct Output {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    /// True if a pipe stayed open past the drain limit, so the output may be cut off.
+    pub incomplete: bool,
 }
 
 /// `None` if it ran out of time.
-pub fn run(mut command: Command, input: &str, timeout: Duration) -> Result<Option<Output>> {
+pub fn run(command: Command, input: &str, timeout: Duration) -> Result<Option<Output>> {
+    run_with_drain(command, input, timeout, DRAIN)
+}
+
+fn run_with_drain(
+    mut command: Command,
+    input: &str,
+    timeout: Duration,
+    drain: Duration,
+) -> Result<Option<Output>> {
     let name = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .process_group(0)
@@ -56,10 +67,21 @@ pub fn run(mut command: Command, input: &str, timeout: Duration) -> Result<Optio
     let Some(status) = status else {
         return Ok(None);
     };
+    let (stdout, stderr) = thread::scope(|s| {
+        let out = s.spawn(move || collect(&stdout, drain));
+        let err = s.spawn(move || collect(&stderr, drain));
+        (
+            out.join().expect("the collector does not panic"),
+            err.join().expect("the collector does not panic"),
+        )
+    });
+    let (stdout, out_cut) = stdout?;
+    let (stderr, err_cut) = stderr?;
     Ok(Some(Output {
         code: status.code(),
-        stdout: collect(&stdout)?,
-        stderr: collect(&stderr)?,
+        stdout,
+        stderr,
+        incomplete: out_cut || err_cut,
     }))
 }
 
@@ -84,20 +106,32 @@ fn read(mut pipe: impl Read + Send + 'static) -> Receiver<std::io::Result<Vec<u8
     receiver
 }
 
-fn collect(chunks: &Receiver<std::io::Result<Vec<u8>>>) -> Result<String> {
-    let deadline = Instant::now() + DRAIN;
+/// Drains everything already queued without cutting it off, then waits up to `drain` for EOF.
+/// Returns `(text, incomplete)`.
+fn collect(chunks: &Receiver<std::io::Result<Vec<u8>>>, drain: Duration) -> Result<(String, bool)> {
     let mut bytes = Vec::new();
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
+    let mut deadline: Option<Instant> = None;
+    let incomplete = loop {
+        match chunks.try_recv() {
+            Ok(chunk) => {
+                bytes.extend(chunk?);
+                continue;
+            }
+            Err(TryRecvError::Disconnected) => break false,
+            Err(TryRecvError::Empty) => {}
+        }
+        let end = *deadline.get_or_insert_with(|| Instant::now() + drain);
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break true;
+        }
         match chunks.recv_timeout(left) {
             Ok(chunk) => bytes.extend(chunk?),
-            Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => break false,
+            Err(RecvTimeoutError::Timeout) => break true,
         }
-        if left.is_zero() {
-            break;
-        }
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), incomplete))
 }
 
 #[cfg(test)]
@@ -120,8 +154,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(
-            (s.code, s.stdout.as_str(), s.stderr.as_str()),
-            (Some(3), "hello", "bad\n")
+            (s.code, s.stdout.as_str(), s.stderr.as_str(), s.incomplete),
+            (Some(3), "hello", "bad\n", false)
         );
     }
 
@@ -147,8 +181,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            (s.code, s.stdout.as_str(), s.stderr.as_str()),
-            (Some(0), "answer\n", "note\n")
+            (s.code, s.stdout.as_str(), s.stderr.as_str(), s.incomplete),
+            (Some(0), "answer\n", "note\n", true)
         );
 
         let script = format!("{DAEMON}; sleep 60");
@@ -162,7 +196,28 @@ mod tests {
         let s = run(sh("seq 200000"), "", Duration::from_secs(10))
             .unwrap()
             .unwrap();
+        assert!(!s.incomplete);
         assert!(s.stdout.ends_with("\n200000\n"));
         assert_eq!(s.stdout.lines().count(), 200_000);
+    }
+
+    #[test]
+    fn drains_queued_chunks_without_truncating_even_with_zero_margin() {
+        let (tx, rx) = mpsc::channel();
+        for i in 0..100 {
+            tx.send(Ok(format!("{i}\n").into_bytes())).unwrap();
+        }
+        drop(tx);
+        let (text, incomplete) = collect(&rx, Duration::ZERO).unwrap();
+        assert!(!incomplete);
+        assert_eq!(text.lines().count(), 100);
+        assert!(text.ends_with("99\n"));
+
+        // If the pipe is still open after draining queued chunks, it says so instead of hiding it.
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(b"part".to_vec())).unwrap();
+        let (text, incomplete) = collect(&rx, Duration::ZERO).unwrap();
+        assert_eq!((text.as_str(), incomplete), ("part", true));
+        drop(tx);
     }
 }
