@@ -16,8 +16,8 @@ const HINTS: &[Hint] = &[
     (
         "expected ",
         cast_before_less_than,
-        "after `as int`, a `<` is read as the start of a generic type. Put the cast in \
-         parentheses: `(i as int) < n`, also inside `0 <= (i as int) < n`",
+        "after `as T`, a `<` is read as the start of a generic type. Put any cast in \
+         parentheses: `(i as int) < n`, `(x as u128) < y`, also inside `0 <= (i as int) < n`",
     ),
     ("automatically infer triggers", any, TRIGGERS),
     ("trigger does not cover variable", any, TRIGGERS),
@@ -26,6 +26,17 @@ const HINTS: &[Hint] = &[
         |code| code.contains("found `Option<Set<"),
         "a `Set` is always finite, so `Set::new(f)` gives an `Option`. The set of everything that \
          meets `f`, finite or not, is `ISet::new(f)`",
+    ),
+    (
+        "mismatched types",
+        index_needs_int,
+        "`Seq` is indexed by `int`, not `usize` or `nat`: write `s[i as int]`",
+    ),
+    (
+        "with mode spec",
+        any,
+        "a `spec fn` only exists in ghost code: call it only inside `proof { }`, `assert`, \
+         `invariant`, or another `spec fn`",
     ),
     (
         "decreases not satisfied at end of loop",
@@ -64,6 +75,13 @@ fn cast_before_less_than(code: &str) -> bool {
             .trim_start();
         after.starts_with('<') && !after.starts_with("<=")
     })
+}
+
+/// `s[i]` in spec/proof where `i` is `usize` or `nat`.
+fn index_needs_int(code: &str) -> bool {
+    code.contains('[')
+        && code.contains("expected `int`")
+        && (code.contains("found `usize`") || code.contains("found `nat`"))
 }
 
 /// `f(s.subrange(0, n)) == ...`
@@ -376,15 +394,17 @@ mod tests {
 
     #[test]
     fn a_hint_goes_only_with_its_mistake() {
-        let hint = |message, code| notes(message, code, "").join("");
+        let hint = |message: &str, code: &str| notes(message, code, "").join("");
         for code in [
             "assert(0 <= i as int < v.len());",
             "let a = n as usize<3;",
+            "let b = x as u128 < y;",
             "a as int\n< b",
         ] {
+            let h = hint("expected `,`", code);
             assert!(
-                hint("expected `,`", code).contains("(i as int) < n"),
-                "{code}"
+                h.contains("(i as int) < n") && h.contains("(x as u128) < y"),
+                "{code}: {h}"
             );
         }
         for code in ["f(a, b c)", "(i as int) < n", "i as int <= n"] {
@@ -400,6 +420,26 @@ mod tests {
         assert_eq!(hint(failed, "f(s.subrange(0, n)) ==> p"), "");
         assert_eq!(hint(failed, "a == b"), "");
         assert_eq!(hint("mismatched types", "let x: u64 = true;"), "");
+        assert_eq!(
+            hint(
+                "mismatched types",
+                "let x: int = i;\nexpected `int`, found `usize`"
+            ),
+            ""
+        );
+        for found in ["usize", "nat"] {
+            let code = format!("assert(s[i] == 0);\nexpected `int`, found `{found}`");
+            let h = hint("mismatched types", &code);
+            assert!(h.contains("s[i as int]"), "{found}: {h}");
+        }
+        let spec_mode = hint(
+            "cannot call function `root::contract::foo` with mode spec",
+            "if foo(x) {}",
+        );
+        assert!(
+            spec_mode.contains("proof") && spec_mode.contains("spec fn"),
+            "{spec_mode}"
+        );
     }
 
     #[test]

@@ -412,10 +412,8 @@ fn follow_up(history: &[Attempt]) -> String {
     }
     let mut show = |title: &str, a: &Attempt| {
         text += &format!("\n## {title}\n\n```\n{}\n```\n", a.text.trim_end());
-        text += &format!(
-            "\n## Why it did not pass\n\n```json\n{:#}\n```\n",
-            a.response
-        );
+        let compact = serde_json::to_string(&a.response).unwrap_or_else(|_| a.response.to_string());
+        text += &format!("\n## Why it did not pass\n\n```json\n{compact}\n```\n");
     };
     show("Your previous attempt", &history[previous]);
     if previous + 1 < history.len() {
@@ -549,6 +547,32 @@ pub fn target(r: Reset) -> (out: u64)
         assert!(
             !with_multiset.contains("lemma_len_subset"),
             "{with_multiset}"
+        );
+    }
+
+    #[test]
+    fn follow_up_serializes_errors_compactly() {
+        let history = vec![Attempt {
+            text: "=== body\n6\n".into(),
+            proposal: Some(Proposal {
+                helpers: String::new(),
+                body: "6\n".into(),
+            }),
+            response: json!({
+                "verdict": "rejected",
+                "compiles": true,
+                "errors": [{"message": "postcondition not satisfied"}]
+            }),
+        }];
+        let out = follow_up(&history);
+        let (_, after) = out
+            .split_once("## Why it did not pass\n\n```json\n")
+            .unwrap();
+        let (json_block, _) = after.split_once("\n```").unwrap();
+        assert!(!json_block.contains('\n'), "{json_block}");
+        assert!(
+            json_block.contains("\"verdict\":\"rejected\""),
+            "{json_block}"
         );
     }
 }

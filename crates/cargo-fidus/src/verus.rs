@@ -99,7 +99,10 @@ impl Diagnostic {
             .filter(|r| !r.is_empty())
             .collect();
         // The proof lives in a crate that is not the one where the result gets compiled.
-        if self.message.is_empty() || write.iter().any(|r| r.starts_with("use crate::")) {
+        if self.message.is_empty()
+            || is_noise(&self.message)
+            || write.iter().any(|r| r.starts_with("use crate::"))
+        {
             return None;
         }
         if write.is_empty() {
@@ -139,6 +142,15 @@ impl Span {
 #[derive(Deserialize)]
 struct Line {
     text: String,
+}
+
+/// Rustc notes that add noise without telling the AI what to change.
+fn is_noise(message: &str) -> bool {
+    message.contains("method defined here")
+        || message.contains("you might be missing a crate named")
+        || message.contains("shadowing the methods of the same name")
+        || (message.contains("additionally, there are ")
+            && message.contains("other available methods"))
 }
 
 /// Z3 stops after a fixed amount of effort, which has nothing to do with the time limit.
@@ -337,6 +349,10 @@ fn read_failures(stderr: &str, assembled: &Assembled) -> Vec<Failure> {
             // without saying which one it explains. The code it points at does.
             let mut parts: Vec<String> = d.message.lines().skip(1).map(str::to_string).collect();
             parts.retain(|l| !l.trim().is_empty());
+            if !parts.iter().any(|l| l.contains('✔') || l.contains('✘')) {
+                recent.clear();
+                continue;
+            }
             let explains = |spans: &[Span]| {
                 !d.spans.is_empty()
                     && d.spans
@@ -504,5 +520,48 @@ mod tests {
         let fp_2024 = make("2024").fingerprint().unwrap();
         assert_ne!(fp_2021, fp_2024);
         assert_eq!(fp_2024, make("2024").fingerprint().unwrap());
+    }
+
+    #[test]
+    fn atomic_parts_without_check_or_cross_are_dropped() {
+        let atomic = "diagnostics via expansion\n\nr == 7 \n";
+        assert_eq!(
+            failures(&[
+                ("error", "postcondition not satisfied", &[[10, 1, 5]]),
+                ("note", atomic, &[[10, 1, 5]]),
+            ]),
+            pairs(&[("postcondition not satisfied", "")])
+        );
+        // Ambiguous case also drops noise rather than adding an extra failure.
+        assert_eq!(
+            failures(&[
+                ("error", "one exit", &[[7, 16, 25], [4, 13, 27]]),
+                ("error", "other exit", &[[6, 12, 20], [4, 13, 27]]),
+                ("note", atomic, &[[4, 22, 27]]),
+            ]),
+            pairs(&[("one exit", ""), ("other exit", "")])
+        );
+    }
+
+    #[test]
+    fn noisy_rustc_notes_are_filtered_out() {
+        let diag = |message: &str| Diagnostic {
+            message: message.into(),
+            level: "note".into(),
+            spans: Vec::new(),
+            children: Vec::new(),
+        };
+        for noise in [
+            "method defined here",
+            "you might be missing a crate named `foo`",
+            "the `spec_index` call is resolved to the method in `Seq`, shadowing the methods of the same name on `Slice`",
+            "additionally, there are 3 other available methods that aren't in scope",
+        ] {
+            assert_eq!(diag(noise).into_note(), None, "{noise}");
+        }
+        assert_eq!(
+            diag("useful note").into_note().as_deref(),
+            Some("useful note")
+        );
     }
 }

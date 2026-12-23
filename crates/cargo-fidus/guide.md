@@ -33,7 +33,7 @@ helpers you can already use everything the contract defines.
 - Use `while` with `usize` indices.
 - Inside `proof { }` and `assert` there is only mathematics: `int`, `Seq`, `forall`, `exists`.
 - In `spec`, `proof` and `ensures`, integer arithmetic is mathematical (`int`) and never overflows.
-- Put a cast in parentheses before `<`: `0 <= (i as int) < n`. Without them it does not compile.
+- Put any cast in parentheses before `<`: `0 <= (i as int) < n`, `(x as u128) < y`. Without them it does not compile.
 - A trigger is a call or an index, `f(i)` or `s[i]`, and together they mention every variable:
   `forall|i: int, j: int| #![trigger s[i], s[j]] ...`.
 - When a proof fails, add `assert(...)` steps in between to see which one is missing.

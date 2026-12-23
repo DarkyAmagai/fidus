@@ -1074,6 +1074,26 @@ fn a_mistake_in_the_syntax_comes_with_what_to_write() {
             "let v = vec![7u64]; proof { v@.lemma_multiset_no_duplicates(); } v[0]",
             "lemma_multiset_has_no_duplicates",
         ),
+        (
+            "",
+            "if 3u64 as u128 < 7 { 7 } else { 7 }",
+            "(x as u128) < y",
+        ),
+        (
+            "",
+            "let v = vec![7u64]; let i: usize = 0; proof { assert(v@[i] == 7); } v[0]",
+            "s[i as int]",
+        ),
+        (
+            "",
+            "let v = vec![7u64]; proof { let n: nat = 0; assert(v@[n] == 7); } v[0]",
+            "s[i as int]",
+        ),
+        (
+            "pub open spec fn sp(x: u64) -> bool { x == 7 }",
+            "if ai_seven::sp(7) { 7 } else { 7 }",
+            "spec fn",
+        ),
     ];
     std::thread::scope(|s| {
         for half in cases.chunks(5) {
@@ -1087,6 +1107,21 @@ fn a_mistake_in_the_syntax_comes_with_what_to_write() {
             });
         }
     });
+
+    // Atomic `parts` without ✔/✘ are dropped, and rustc noise notes are filtered out.
+    let (_, atomic) = propose("", "6");
+    assert!(atomic["errors"][0].get("parts").is_none(), "{atomic}");
+    let (_, indexed) = propose(
+        "",
+        "let v = vec![7u64]; let i: usize = 0; proof { assert(v@[i] == 7); } v[0]",
+    );
+    let notes_text = indexed["errors"][0]["notes"].to_string();
+    assert!(!notes_text.contains("method defined here"), "{indexed}");
+    assert!(
+        !notes_text.contains("shadowing the methods of the same name"),
+        "{indexed}"
+    );
+    assert!(!notes_text.contains("other available methods"), "{indexed}");
 }
 
 #[test]
