@@ -1,6 +1,6 @@
 # Measurements, December 22, 2026
 
-These were taken with version 0.1.0, which was in Spanish. Version 0.2.0 only changes the language: the names and comments in the examples were translated, sealed and proved again. The planted bugs were run again on 0.2.0 and gave the same numbers.
+These attempt counts and runtime numbers were taken with version 0.1.0, which was in Spanish; in 0.2.0 the examples were translated, sealed and proved again. The `examine` counts below were re-run on 0.2.0 after expanding the set of planted bugs.
 
 ## How many attempts
 
@@ -28,11 +28,12 @@ The same trial showed that the filter mistook `implies !(...)` for a macro, and 
 
 ## Do the contracts ask for enough?
 
-`cargo fidus examine` planted 79 bugs and Verus rejected 75. One was not counted, because it was not valid Rust or was not decided in time. The three that passed were reviewed by hand, and none is a bug:
+`cargo fidus examine` planted 95 bugs and Verus rejected 89. One was not counted, because it was not valid Rust or was not decided in time. The five that passed were reviewed by hand, and none is a bug:
 
 - In `sort.merge`, taking from the other list first on a tie. With equal numbers you cannot tell.
 - In `search`, splitting by thirds instead of halves. It still finds the number, only slower.
 - In `search`, `<=` instead of `<` where equality was already ruled out.
+- In `decode`, removing two early `return None;` statements whose fallthrough branches still return `None`.
 
 ## One contract, two speeds
 

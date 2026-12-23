@@ -51,7 +51,11 @@ fidus runs on Linux and macOS, on x86_64 and ARM. It needs one exact version of 
 curl -sSfL https://raw.githubusercontent.com/DarkyAmagai/fidus/main/install.sh | sh
 ```
 
-It installs into `~/.local/share/fidus` and adds `cargo fidus`. [The script](install.sh) also removes everything it installed, with `--uninstall`.
+It installs into `~/.local/share/fidus` and adds `cargo fidus`. To remove everything except the Rust toolchain, which other projects may be using, run [the script](install.sh) with `--uninstall`:
+
+```sh
+curl -sSfL https://raw.githubusercontent.com/DarkyAmagai/fidus/main/install.sh | sh -s -- --uninstall
+```
 
 **Nix.** Not available on Intel Macs.
 
@@ -121,7 +125,7 @@ What it does **not** guarantee:
 
 It also has a cost. The proof is usually much longer than the code: the LEB128 reader takes 129 lines, and an unproved one fits in 8. Use it where a mistake is expensive.
 
-We tried 24 ways to cheat and none got through. Verus alone accepts half of them, because stopping them is not its job. The details and the known gaps are in [the threat model](docs/THREAT-MODEL.md), and the numbers in [the measurements](measurements/README.md).
+fidus stops every cheat in [the tests](crates/cargo-fidus/tests/with_verus.rs). Verus alone accepts many of them, because stopping them is not its job. How many, which ones and the known gaps are in [the threat model](docs/THREAT-MODEL.md), and the numbers about the examples in [the measurements](measurements/README.md).
 
 ## What comes from Rattle
 

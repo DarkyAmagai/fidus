@@ -3,11 +3,13 @@ mod cache;
 mod config;
 mod contract;
 mod examine;
+mod hints;
 mod mutants;
 mod parallel;
 mod process;
 mod project;
 mod proposal;
+mod prune;
 mod verus;
 
 use std::io::Read;
@@ -59,10 +61,13 @@ enum Action {
         #[command(flatten)]
         work: Work,
     },
-    /// Show what the AI would receive for a piece.
+    /// Show what the AI would receive for a piece: of the contract, only what the piece reaches.
     Prompt {
         /// `[contract::]piece[.variant]`
         piece: String,
+        /// Show the whole contract.
+        #[arg(long)]
+        full: bool,
         #[command(flatten)]
         note: Note,
     },
@@ -155,7 +160,7 @@ fn main() -> ExitCode {
 }
 
 fn open_verus(config: &Config, timeout: &Timeout) -> Result<Verus> {
-    let verus = Verus::new(Duration::from_secs(timeout.timeout))?;
+    let verus = Verus::new(&config.edition, Duration::from_secs(timeout.timeout))?;
     verus.require(&config.verus)?;
     Ok(verus)
 }
@@ -176,14 +181,14 @@ fn run(cli: &Cli) -> Result<bool> {
                 .with_context(|| format!("fidus.toml has no contract `{contract}`"))?;
             seal(&config, project, work)
         }
-        Action::Prompt { piece, note } => {
+        Action::Prompt { piece, full, note } => {
             let Target { project, piece, .. } = config.target(piece)?;
             project.contract.require_seal()?;
             let accepted = project.accepted()?;
             let sel = project.selection(&accepted);
             print!(
                 "{}",
-                ai_loop::prompt(&project.contract, piece, &sel, note.note.as_deref())
+                ai_loop::prompt(&project.contract, piece, &sel, note.note.as_deref(), *full)
             );
             Ok(true)
         }
@@ -200,7 +205,7 @@ fn run(cli: &Cli) -> Result<bool> {
             } = config.target(piece)?;
             project.contract.require_seal()?;
             let verus = open_verus(&config, timeout)?;
-            let Answer::Proposal(proposal) = Proposal::read(&read(proposal)?)? else {
+            let Answer::Proposal(proposal) = Proposal::read(&read(proposal)?, None)? else {
                 bail!("the proposal says it gives up");
             };
             let accepted = project.accepted()?;
@@ -250,13 +255,20 @@ fn run(cli: &Cli) -> Result<bool> {
             Ok(true)
         }
         Action::Check { work } => check(&config, work),
-        Action::Generate { work } => finish(&config, work, |project, assembled| {
-            std::fs::write(&project.output, &assembled.text)
-                .with_context(|| format!("could not write {}", project.output.display()))
-        }),
-        Action::Gate { work } => finish(&config, work, |project, assembled| {
-            project.compare(assembled)
-        }),
+        Action::Generate { work } => {
+            // Nothing is written until every contract passes, so what gets compiled is never half
+            // of one version and half of another.
+            let proved = finish(&config, work, |_, _| Ok(())).context("no file was changed")?;
+            for (project, assembled) in proved {
+                std::fs::write(&project.output, &assembled.text)
+                    .with_context(|| format!("could not write {}", project.output.display()))?;
+            }
+            Ok(true)
+        }
+        Action::Gate { work } => {
+            finish(&config, work, Project::compare)?;
+            Ok(true)
+        }
     }
 }
 
@@ -273,15 +285,26 @@ fn seal(config: &Config, project: &Project, work: &Work) -> Result<bool> {
     let no_proposals = Selection::new();
     let defects = spread(&pieces, work.jobs, |p| bench.defect(p, &no_proposals))?;
     let mut ok = true;
+    let mut unchecked = Vec::new();
     for (piece, defect) in pieces.iter().zip(defects) {
         if let Some(defect) = defect {
-            ok = false;
+            if defect.blocks() {
+                ok = false;
+            } else {
+                unchecked.push(piece.name.as_str());
+            }
             println!("{}::{}", project.name(), piece.name);
             print_defect(&defect)?;
         }
     }
     if ok {
         println!("sealed in {}", project.contract.seal()?.display());
+        if !unchecked.is_empty() {
+            println!(
+                "WARNING: sealed without checking the `requires` of: {}. Read what it says above",
+                unchecked.join(", ")
+            );
+        }
     } else {
         println!("not sealed");
     }
@@ -344,12 +367,13 @@ fn selected<'a>(
 }
 
 /// Proves each final file and the variants that were not chosen from scratch. Never uses the cache.
-fn finish(
-    config: &Config,
+fn finish<'a>(
+    config: &'a Config,
     work: &Work,
     finish_one: impl Fn(&Project, &contract::Assembled) -> Result<()>,
-) -> Result<bool> {
+) -> Result<Vec<(&'a Project, contract::Assembled)>> {
     let verus = open_verus(config, &work.timeout)?;
+    let mut proved = Vec::new();
     for project in &config.projects {
         project.contract.require_seal()?;
         let accepted = project.accepted()?;
@@ -377,9 +401,10 @@ fn finish(
             project.output.display(),
             others.len()
         );
+        proved.push((project, assembled));
     }
     println!("Verus {}, no axioms added", verus.version);
-    Ok(true)
+    Ok(proved)
 }
 
 fn examine(config: &Config, piece: Option<&str>, mutants: usize, work: &Work) -> Result<bool> {
@@ -406,7 +431,7 @@ fn examine(config: &Config, piece: Option<&str>, mutants: usize, work: &Work) ->
             jobs: work.jobs,
         };
         let exam = bench.examine(piece, &project.selection(&accepted), mutants)?;
-        possible &= exam.defect.is_none();
+        possible &= !exam.defect.as_ref().is_some_and(Defect::blocks);
         print_exam(project, &exam)?;
     }
     Ok(possible)
@@ -421,6 +446,14 @@ fn print_defect(defect: &Defect) -> Result<()> {
             "  ✘ the contract has an error:\n{}",
             serde_json::to_string_pretty(errors)?
         ),
+        Defect::TimedOut => {
+            println!("  ✘ Verus did not finish reading the contract in time: raise `--timeout`")
+        }
+        Defect::Undecided => println!(
+            "  ! NOT CHECKED: whether some input satisfies the `requires`. The prover gave up before \
+             deciding (rlimit).\n    If none does, any code at all would be proved. Find one input \
+             that satisfies all of them yourself"
+        ),
     }
     Ok(())
 }
@@ -428,12 +461,18 @@ fn print_defect(defect: &Defect) -> Result<()> {
 fn print_exam(project: &Project, exam: &Exam) -> Result<()> {
     println!("{}::{}", project.name(), exam.piece);
     if let Some(defect) = &exam.defect {
-        return print_defect(defect);
+        print_defect(defect)?;
+        if defect.blocks() {
+            return Ok(());
+        }
     }
     for lazy_body in &exam.lazy {
         println!("  ! a function that only returns `{lazy_body}` already meets the contract");
     }
-    if exam.lazy.is_empty() {
+    for undecided in &exam.undecided {
+        println!("  ? could not decide whether only returning `{undecided}` meets it");
+    }
+    if exam.lazy.is_empty() && exam.undecided.is_empty() {
         println!("  ✔ no filler answer meets it");
     }
     if let Some(m) = &exam.mutants {
@@ -443,6 +482,13 @@ fn print_exam(project: &Project, exam: &Exam) -> Result<()> {
             m.survivors.len(),
             m.uncounted
         );
+        let tried = m.rejected + m.survivors.len() + m.uncounted;
+        if tried < m.possible {
+            println!(
+                "  only {tried} of {} possible bugs tried: raise `--mutants` for the rest",
+                m.possible
+            );
+        }
         for survivor in &m.survivors {
             println!("  ! let through {survivor}");
         }

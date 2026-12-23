@@ -16,7 +16,7 @@ A person approves what a function must do. You write the code and the proof. Ver
 
 ## Writing the code of a piece
 
-1. `cargo fidus prompt PIECE` gives you the guide, the contract and the format of the answer. Read all of it.
+1. `cargo fidus prompt PIECE` gives you the guide, the format of the answer and the part of the contract that your piece uses. Read all of it. With `--full` it shows the whole contract.
 2. Write the proposal to a file and run `cargo fidus verify PIECE file.txt`. It answers in JSON within a second or two, so verify after every change.
 3. Read the errors in this order: `cheat` is a word that is not allowed; `"compiles": false` is a Rust error; anything else is a missing proof. In `parts`, ✘ marks exactly what could not be proved.
 4. If the proof fails, first ask yourself whether what it asks for is true. Often the code is wrong and Verus is right. If it is true, something is almost always missing from an `invariant`.

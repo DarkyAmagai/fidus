@@ -1,0 +1,12 @@
+# The binaries of fidus are published under MIT OR Apache-2.0: nothing linked into them can ask for more.
+[licenses]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+
+# The systems fidus is published for. Others pull in dependencies that are not linked here.
+[graph]
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]

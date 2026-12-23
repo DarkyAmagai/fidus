@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::contract::{Assembled, Contract, Piece, valid_name};
+use crate::hints;
 use crate::proposal::{Answer, Proposal, words};
 use crate::verus::{Verdict, Verus};
 
@@ -59,7 +60,7 @@ impl Project {
             };
             let text = std::fs::read_to_string(&path)?;
             let Answer::Proposal(p) =
-                Proposal::read(&text).with_context(|| format!("in {}", path.display()))?
+                Proposal::read(&text, None).with_context(|| format!("in {}", path.display()))?
             else {
                 bail!("{} is not a proposal", path.display());
             };
@@ -134,7 +135,11 @@ impl Project {
         if !cheats.is_empty() {
             return Ok(Verdict::Cheat { errors: cheats });
         }
-        verus.verify(&self.assemble_for(piece, proposal, sel))
+        let mut verdict = verus.verify(&self.assemble_for(piece, proposal, sel))?;
+        if let Verdict::Rejected { errors, .. } = &mut verdict {
+            hints::add(errors, &piece.name, &proposal.helpers, &verus.vstd());
+        }
+        Ok(verdict)
     }
 
     pub fn save(&self, piece: &Piece, variant: &str, proposal: &Proposal) -> Result<PathBuf> {
