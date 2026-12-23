@@ -268,19 +268,22 @@ impl Proposal {
         if let Some(reason) = give_up {
             return Ok(Answer::GiveUp(reason.trim().to_string()));
         }
+        let helpers = helpers.map(clean_helpers);
         if !edits.is_empty() {
             let Some(previous) = previous else {
                 bail!("there is no previous proposal to edit: send `{HELPERS}` and `{BODY}` whole");
             };
             return Ok(Answer::Proposal(previous.edited(&edits, helpers, body)?));
         }
-        let Some(body) = body else {
-            bail!("missing the section `{BODY}`")
+        let (helpers, body) = match (helpers, body, previous) {
+            (None, None, _) | (_, None, None) => bail!("missing the section `{BODY}`"),
+            (helpers, body, Some(prev)) => (
+                helpers.unwrap_or_else(|| prev.helpers.clone()),
+                body.unwrap_or_else(|| prev.body.clone()),
+            ),
+            (helpers, Some(body), None) => (helpers.unwrap_or_default(), body),
         };
-        Ok(Answer::Proposal(Self {
-            helpers: helpers.unwrap_or_default(),
-            body,
-        }))
+        Ok(Answer::Proposal(Self { helpers, body }))
     }
 
     /// Applies every edit or none. A section that came whole replaces the previous one.
@@ -382,6 +385,39 @@ impl Proposal {
             }
         }
         cheats
+    }
+}
+
+/// Treats an empty or placeholder `=== helpers` section (such as `(none)` or `// none`) as empty.
+fn clean_helpers(text: String) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let inner = if trimmed.starts_with("//") {
+        trimmed.trim_start_matches('/')
+    } else if let Some(block) = trimmed
+        .strip_prefix("/*")
+        .and_then(|s| s.strip_suffix("*/"))
+    {
+        block
+    } else {
+        trimmed
+    }
+    .trim();
+    let inner = inner
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(inner)
+        .trim()
+        .trim_end_matches('.');
+    if matches!(
+        inner.to_ascii_lowercase().as_str(),
+        "" | "none" | "n/a" | "no helpers" | "none needed" | "empty" | "-"
+    ) {
+        String::new()
+    } else {
+        text
     }
 }
 
@@ -1116,8 +1152,41 @@ mod tests {
         let p = edit("=== helpers\nnew\n=== replace\na = 1\n=== with\na = 5\n").unwrap();
         assert_eq!(p.helpers, "new\n");
         assert!(p.body.contains("a = 5") && p.body.contains("b = 1"));
-        // The whole answer still works.
-        assert_eq!(edit("=== body\nx\n").unwrap().render(), "=== body\nx\n");
+        // Sending only one section keeps the other from the previous attempt.
+        let p = edit("=== body\nx\n").unwrap();
+        assert_eq!(p.helpers, "one\ntwo\n");
+        assert_eq!(p.body, "x\n");
+        let p = edit("=== helpers\nonly_helpers\n").unwrap();
+        assert_eq!(p.helpers, "only_helpers\n");
+        assert_eq!(p.body, "  let a = 1;\n  let b = 1;\n  á\n");
+        // Explicitly sending an empty `=== helpers` clears it.
+        assert_eq!(
+            edit("=== helpers\n=== body\nx\n").unwrap().render(),
+            "=== body\nx\n"
+        );
+        assert_eq!(edit("=== helpers\n").unwrap().helpers, "");
+        // Trivial placeholder markers in `=== helpers` count as empty.
+        for marker in [
+            "(none)",
+            "none",
+            "None",
+            "// none",
+            "// (none)",
+            "/* none */",
+            "N/A",
+            "(no helpers)",
+        ] {
+            let Answer::Proposal(fresh) =
+                Proposal::read(&format!("=== helpers\n{marker}\n=== body\nx\n"), None).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(fresh.helpers, "", "fresh: {marker}");
+            let cleared = edit(&format!("=== helpers\n{marker}\n=== body\nx\n")).unwrap();
+            assert_eq!(cleared.helpers, "", "cleared: {marker}");
+        }
+        // Without any section or edit, still fails even with a previous attempt.
+        assert!(edit("nothing here").is_err());
     }
 
     #[test]
