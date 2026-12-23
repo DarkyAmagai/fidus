@@ -61,10 +61,12 @@
           installPhase = ''
             mkdir -p $out/libexec $out/bin
             cp -r . $out/libexec/verus
-            makeWrapper $out/libexec/verus/verus $out/bin/verus \
+            # In its own folder: fidus looks for vstd and Z3 next to the program it runs.
+            wrapProgram $out/libexec/verus/verus \
               --set VERUS_USE_RUSTUP 0 \
               --prefix PATH : ${rust}/bin \
               --prefix ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin "DY"}LD_LIBRARY_PATH : ${rust}/lib
+            ln -s $out/libexec/verus/verus $out/bin/verus
           '';
           meta.license = lib.licenses.mit;
         };
